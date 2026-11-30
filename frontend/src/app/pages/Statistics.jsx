@@ -11,16 +11,16 @@ const LIVE_KEYS = ["register_state", "pos_sales", "pos_expenses"];
 const HISTORY_KEYS = [...LIVE_KEYS, "pos_purchases"];
 const registerVersion = state => state?.lastClosure?.registerId ?? state?.openedAt ?? null;
 
-async function loadClosedRegisters(includeOlder, isMounted) {
+async function loadClosedRegisters(includeOlder, signal) {
   const from = new Date();
   from.setDate(from.getDate() - 90);
   from.setHours(0, 0, 0, 0);
   const query = new URLSearchParams(includeOlder ? {} : { from: from.toISOString() });
   const registers = [];
   let offset = 0;
-  while (offset !== null && isMounted()) {
+  while (offset !== null && !signal.aborted) {
     query.set("offset", offset);
-    const result = await api.get(`/store/register-statistics?${query}`);
+    const result = await api.get(`/store/register-statistics?${query}`, { signal });
     registers.push(...result.items);
     offset = result.next;
   }
@@ -53,21 +53,21 @@ export function Statistics() {
     let lastRegister;
     let previous;
     setHistoryReady(false);
-    const load = async () => {
+    const load = async signal => {
       const version = purchaseVersion.current;
       try {
-        let history = Date.now() - lastHistory >= 60000;
-        let result = await getPosSnapshot(history ? HISTORY_KEYS : LIVE_KEYS);
+        let history = Date.now() - lastHistory >= 120000;
+        let result = await getPosSnapshot(history ? HISTORY_KEYS : LIVE_KEYS, { signal });
         let closedRegisters;
         const currentRegister = registerVersion(result.register_state);
         if (currentRegister !== lastRegister) {
-          closedRegisters = await loadClosedRegisters(includeOlder, () => mounted);
-          if (!mounted) return;
-          result = await getPosSnapshot(HISTORY_KEYS);
+          closedRegisters = await loadClosedRegisters(includeOlder, signal);
+          if (!mounted || signal.aborted) return;
+          result = await getPosSnapshot(HISTORY_KEYS, { signal });
           if (registerVersion(result.register_state) !== currentRegister) return;
           history = true;
         }
-        if (!mounted || version !== purchaseVersion.current || writingPurchase.current) return;
+        if (!mounted || signal.aborted || version !== purchaseVersion.current || writingPurchase.current) return;
         if (closedRegisters) {
           lastRegister = currentRegister;
           setRegisters(closedRegisters);
@@ -84,20 +84,20 @@ export function Statistics() {
         }
         setLoadError("");
       } catch (error) {
-        if (mounted) setLoadError(error.message);
-        return false;
+        if (mounted && !signal.aborted) setLoadError(error.message);
+        throw error;
       }
     };
-    const stop = pollVisible(load, 10000, { secondary: true });
+    const stop = pollVisible(load, 30000, { secondary: true });
     return () => { mounted = false; stop(); };
   }, [includeOlder]);
 
   useEffect(() => {
     let mounted = true;
-    const stopCatalog = pollVisible(async () => {
-      try { const data = await api.get("/catalog/MIGA"); if (mounted) setCatalog(data); }
-      catch (error) { if (error.status === 404 && mounted) setCatalog(null); else return false; }
-    }, 60000, { secondary: true });
+    const stopCatalog = pollVisible(async signal => {
+      try { const data = await api.get("/catalog/MIGA", { signal }); if (mounted && !signal.aborted) setCatalog(data); }
+      catch (error) { if (error.status === 404 && mounted) setCatalog(null); else throw error; }
+    }, 180000, { secondary: true });
     return () => { mounted = false; stopCatalog(); };
   }, []);
 

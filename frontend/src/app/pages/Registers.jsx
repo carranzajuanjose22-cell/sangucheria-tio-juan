@@ -2,7 +2,8 @@
 import { Archive, DollarSign, Calendar, Eye, X, Receipt, Tag, TrendingUp, Filter, TrendingDown } from "lucide-react";
 import { api } from "./api.js";
 import { formatMoney, formatMoneyDebit } from "../utils/numbers.js";
-import { pollVisible } from "../utils/polling.js";
+import { createVisiblePoller } from "../utils/polling.js";
+import { onResourceUpdate } from "../utils/resourceUpdates.js";
 
 const PAGE_SIZE = 50;
 const LEGACY_NAMES = ["Colaborador #1", "Colaborador"];
@@ -35,16 +36,19 @@ export function Registers() {
       query.set("end", end.toISOString());
     }
     setLoading(true);
-    const stop = pollVisible(async () => {
+    setRegisters([]);
+    setHasMore(false);
+    const poller = createVisiblePoller(async signal => {
       try {
-        const result = await api.get(`/store/registers?${query}`);
-        if (mounted) { setRegisters(result.items); setHasMore(result.hasMore); setError(""); }
+        const result = await api.get(`/store/registers?${query}`, { signal });
+        if (mounted && !signal.aborted) { setRegisters(result.items); setHasMore(result.hasMore); setError(""); }
       } catch (err) {
-        if (mounted) { setError(err.message); setRegisters([]); setHasMore(false); }
-        return false;
-      } finally { if (mounted) setLoading(false); }
-    }, 30000, { secondary: true });
-    return () => { mounted = false; stop(); };
+        if (mounted && !signal.aborted) setError(err.message);
+        throw err;
+      } finally { if (mounted && !signal.aborted) setLoading(false); }
+    }, 90000, { secondary: true });
+    const stopHints = onResourceUpdate("closure", () => poller.wake(0));
+    return () => { mounted = false; poller.stop(); stopHints(); };
   }, [filterDate, filterEmployee, page]);
 
   useEffect(() => {
@@ -55,11 +59,12 @@ export function Registers() {
       })
       .catch(() => {});
     let mounted = true;
-    const stop = pollVisible(async () => {
-      const data = await api.get("/store/register-employees");
-      if (mounted) setRegisterEmployees(data);
-    }, 60000, { secondary: true });
-    return () => { mounted = false; stop(); };
+    const poller = createVisiblePoller(async signal => {
+      const data = await api.get("/store/register-employees", { signal });
+      if (mounted && !signal.aborted) setRegisterEmployees(data);
+    }, 180000, { secondary: true });
+    const stopHints = onResourceUpdate("closure", () => poller.wake(0));
+    return () => { mounted = false; poller.stop(); stopHints(); };
   }, []);
 
   const openRegister = async (record) => {

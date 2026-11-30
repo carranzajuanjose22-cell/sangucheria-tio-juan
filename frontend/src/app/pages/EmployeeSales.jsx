@@ -6,7 +6,7 @@ import { usePosStore } from "../hooks/usePosStore.js";
 const SALES_KEYS = ["pos_sales"];
 
 export function EmployeeSales() {
-  const { pos_sales: sales, error } = usePosStore({ keys: SALES_KEYS });
+  const { pos_sales: sales, error } = usePosStore({ keys: SALES_KEYS, readOnly: true });
   const [selectedSale, setSelectedSale] = useState(null);
 
   const totalsByMethod = sales.reduce((acc, sale) => {

@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { api } from "../../pages/api.js";
-import { pollVisible } from "../../utils/polling.js";
+import { createVisiblePoller } from "../../utils/polling.js";
+import { POS_CONTEXT_MAX_AGE_MS } from "../../utils/posPolling.js";
+import { onResourceUpdate } from "../../utils/resourceUpdates.js";
 
 const SubscriptionContext = createContext(undefined);
 const EMPTY_STATUS = { cutoffDay: null, paidThrough: null, paymentWarning: false, isWarningPhase: false, isExpired: false, daysRemaining: 0 };
@@ -22,6 +24,8 @@ export function SubscriptionProvider({ children }) {
   const [isSaving, setIsSaving] = useState(false);
   const requestVersion = useRef(0);
   const saving = useRef(false);
+  const lastLive = useRef(null);
+  const lastConfirmation = useRef(0);
   const { token, role: userRole } = session;
 
   // Estos valores antiguos eran exclusivos de cada navegador y no representan la suscripción real.
@@ -37,24 +41,33 @@ export function SubscriptionProvider({ children }) {
     setSession({ token: localStorage.getItem("pos_token"), role });
   }, []);
 
-  const refreshSubscription = useCallback(async () => {
+  const refreshSubscription = useCallback(async ({ signal } = {}) => {
     if (!token || saving.current) return;
     const version = ++requestVersion.current;
     try {
-      const data = await api.get("/subscription/status");
-      if (version === requestVersion.current && localStorage.getItem("pos_token") === token) {
+      const data = await api.get("/subscription/status", { signal });
+      if (!signal?.aborted && version === requestVersion.current && localStorage.getItem("pos_token") === token) {
+        lastConfirmation.current = Date.now();
         setSnapshot({ token, data, error: null });
       }
     } catch (error) {
-      if (version === requestVersion.current && localStorage.getItem("pos_token") === token) {
+      if (!signal?.aborted && version === requestVersion.current && localStorage.getItem("pos_token") === token) {
         setSnapshot((previous) => ({ token, data: previous?.token === token ? previous.data : null, error: error.message }));
       }
-      return false;
+      if (signal) throw error;
     }
   }, [token]);
 
   useEffect(() => {
-    const stop = token ? pollVisible(refreshSubscription, 30000) : () => {};
+    const fallback = token ? createVisiblePoller(signal => {
+      const live = lastLive.current;
+      if (live?.token === token && Date.now() - live.at < POS_CONTEXT_MAX_AGE_MS) return;
+      return refreshSubscription({ signal });
+    }, 30000) : null;
+    const offSubscription = onResourceUpdate("subscription", () => {
+      lastLive.current = null;
+      fallback?.wake(0);
+    }, { local: false });
     const syncSession = () => {
       const next = readSession();
       setSession((previous) => previous.token === next.token && previous.role === next.role ? previous : next);
@@ -65,18 +78,31 @@ export function SubscriptionProvider({ children }) {
     const handleExpired = (event) => {
       if (event.detail.token === token && localStorage.getItem("pos_token") === token && !saving.current) {
         requestVersion.current += 1;
+        lastConfirmation.current = Date.now();
+        lastLive.current = null;
         setSnapshot({ token, data: event.detail.subscription, error: null });
       }
+    };
+    const handleLive = ({ detail }) => {
+      if (!detail.subscription || detail.token !== token || localStorage.getItem("pos_token") !== token ||
+        saving.current || detail.startedAt < lastConfirmation.current) return;
+      requestVersion.current++;
+      lastLive.current = { token, at: Date.now() };
+      setSnapshot(previous => previous?.data === detail.subscription && !previous.error ? previous
+        : { token, data: detail.subscription, error: null });
     };
     window.addEventListener("storage", handleStorage);
     window.addEventListener("focus", syncSession);
     window.addEventListener("subscription:expired", handleExpired);
+    window.addEventListener("pos:context", handleLive);
     return () => {
       requestVersion.current += 1;
-      stop();
+      fallback?.stop();
+      offSubscription();
       window.removeEventListener("storage", handleStorage);
       window.removeEventListener("focus", syncSession);
       window.removeEventListener("subscription:expired", handleExpired);
+      window.removeEventListener("pos:context", handleLive);
     };
   }, [session, token, refreshSubscription]);
 
@@ -88,6 +114,7 @@ export function SubscriptionProvider({ children }) {
     try {
       const data = await api[method](`/subscription/${endpoint}`, patch);
       if (version === requestVersion.current && localStorage.getItem("pos_token") === token) {
+        lastConfirmation.current = Date.now();
         setSnapshot({ token, data, error: null });
       }
       return data;

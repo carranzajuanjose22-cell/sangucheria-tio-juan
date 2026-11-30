@@ -1,5 +1,7 @@
 # Auditoría de recursos
 
+El [inventario de fase 2](FASE_2_OPTIMIZACION_INVOCACIONES.md#inventario-de-solicitudes-automáticas) identifica todos los temporizadores y lecturas por pantalla, los respaldos de sesión y el tráfico OPTIONS. La tabla siguiente conserva los hallazgos de la fase 1 para comparación.
+
 Rama `perf/vercel-recursos`. Base de comparación `a1abee3413e13057ffa0b1a70bbd7e055818afbd`. Alcance operativo: `frontend` (Vite/React), `backend` (Express, Drizzle y Turso/libSQL) y sus configuraciones de Vercel. `modulo-suscripcion` contiene un proyecto separado. La suscripción integrada al POS está en `frontend/src/app/modules/subscription` y `backend/src/services/subscriptionService.js`. El árbol de videos queda fuera de ambos proyectos de Vercel.
 
 | Área | Hallazgo | Impacto | Riesgo de modificar |

@@ -36,7 +36,6 @@ export function UnitProductsBuilder() {
       const normalized = normalizeUnitProductsCatalog(catalog);
       await api.post("/catalog/OTROS", normalized);
       localStorage.setItem("pos_other_products", JSON.stringify(normalized));
-      window.dispatchEvent(new Event("catalog-updated"));
       setCatalog(normalized);
       setHasUnsavedChanges(false);
       alert("Productos guardados correctamente.");

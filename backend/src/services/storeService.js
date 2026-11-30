@@ -142,6 +142,89 @@ async function appendInTransaction(tx, key, item, idField) {
   return { items, duplicate: false };
 }
 
+function operationError(message, status = 400) {
+  return Object.assign(new Error(message), { status });
+}
+
+function validId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128;
+}
+
+async function writePos(action) {
+  for (const delay of [0, 25, 75]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    try { return await db.transaction(action); }
+    catch (error) {
+      if (!/SQLITE_BUSY|SQLITE_LOCKED/.test(String(error.code || error.cause?.code || ''))) throw error;
+      if (delay === 75) throw operationError('Otra terminal está actualizando la caja. Volvé a intentar.', 409);
+    }
+  }
+}
+
+async function readPosArrays(tx, keys) {
+  const values = (await getValues(keys, tx)).map(value => value ?? []);
+  if (values.some(value => !Array.isArray(value))) throw operationError('Los datos actuales de la caja no son válidos', 409);
+  return values;
+}
+
+async function commitPosOperation(body) {
+  const { kind, item, prepared, fromPending, openedAt, employee, id } = body || {};
+  if (kind === 'open') {
+    if (typeof item?.openedAt !== 'string' || !Number.isFinite(Date.parse(item.openedAt)) ||
+      !Number.isFinite(item.initialCash) || item.initialCash < 0 || typeof item.openedBy !== 'string') {
+      throw operationError('Apertura inválida');
+    }
+    return writePos(async tx => {
+      if ((await getValue('register_state', tx))?.isOpen) throw operationError('Ya hay una caja abierta', 409);
+      const changes = { register_state: { ...item, isOpen: true } };
+      await setValues(changes, tx);
+      return { changes };
+    });
+  }
+  if (!['order', 'remove-order', 'sale', 'expense', 'close'].includes(kind) ||
+    (openedAt !== null && typeof openedAt !== 'string')) throw operationError('Operación inválida');
+  if ((kind === 'remove-order' && !validId(id)) ||
+    (['order', 'sale', 'expense'].includes(kind) && !validId(item?.id)) ||
+    (prepared != null && (kind !== 'sale' || prepared.id !== item?.id)) ||
+    (kind === 'expense' && (!Number.isFinite(item.amount) || item.amount <= 0 ||
+      typeof item.description !== 'string' || !item.description.trim()))) throw operationError('Datos de operación inválidos');
+
+  return writePos(async tx => {
+    const state = await getValue('register_state', tx);
+    if (!state?.isOpen || (state.openedAt ?? null) !== openedAt) {
+      throw operationError('La caja cambió en otra terminal. Actualizá el turno antes de continuar.', 409);
+    }
+    if (kind === 'close') {
+      const record = await closeInTransaction(tx, { employee, closedBy: employee });
+      return { changes: closedTurn(record), record };
+    }
+    if (kind === 'expense') {
+      const [expenses] = await readPosArrays(tx, ['pos_expenses']);
+      const changes = { pos_expenses: expenses.some(expense => expense?.id === item.id) ? expenses : [...expenses, item] };
+      if (changes.pos_expenses !== expenses) await setValues(changes, tx);
+      return { changes };
+    }
+    const [orders, sales] = await readPosArrays(tx, kind === 'sale' ? ['pos_pending_orders', 'pos_sales'] : ['pos_pending_orders']);
+    if (kind === 'sale') {
+      const existing = sales.find(sale => sale?.id === item.id);
+      if (existing) return { changes: { pos_pending_orders: orders, pos_sales: sales }, sale: existing };
+      const remaining = orders.filter(order => order?.id !== item.id);
+      if (fromPending && remaining.length === orders.length) throw operationError('El pedido ya no está pendiente', 409);
+      const changes = {
+        pos_pending_orders: prepared ? [...remaining, prepared] : remaining,
+        pos_sales: [...sales, item],
+      };
+      await setValues(changes, tx);
+      return { changes, sale: item };
+    }
+    const updated = kind === 'remove-order' ? orders.filter(order => order?.id !== id)
+      : orders.some(order => order?.id === item.id) ? orders : [...orders, item];
+    const changes = { pos_pending_orders: updated };
+    if (updated !== orders) await setValues(changes, tx);
+    return { changes };
+  });
+}
+
 function isCashPaymentMethod(method) {
   const normalized = String(method || '').toLowerCase().trim();
   return normalized === 'efectivo' || normalized === 'seña' || normalized === 'sena';
@@ -192,6 +275,23 @@ async function closeRegister(options) {
   return db.transaction(tx => closeInTransaction(tx, options));
 }
 
+function closedTurn(record) {
+  return {
+    register_state: {
+      isOpen: false,
+      lastClosure: {
+        registerId: record.id, closedAt: record.date, openedAt: record.openedAt, openedBy: record.openedBy,
+        closedBy: record.closedBy, employee: record.employee, initialCash: Number(record.initialCash) || 0,
+        cashSales: record.cashSales, totalExpenses: record.totalExpenses, totalIncome: record.totalIncome,
+        totalSalesCount: record.totalSalesCount, expectedCash: record.expectedCash,
+      },
+    },
+    pos_sales: [],
+    pos_expenses: [],
+    pos_pending_orders: [],
+  };
+}
+
 async function closeInTransaction(tx, { employee, closedBy }) {
   const [registerState, pendingOrders] = await getValues(['register_state', 'pos_pending_orders'], tx);
   if (!registerState?.isOpen) {
@@ -233,21 +333,7 @@ async function closeInTransaction(tx, { employee, closedBy }) {
 
   await setValues({
     pos_registers: [closeRecord, ...registers],
-    register_state: {
-      isOpen: false,
-      lastClosure: {
-        registerId: closeRecord.id,
-        closedAt: closeRecord.date,
-        openedAt: registerState.openedAt,
-        openedBy: registerState.openedBy,
-        closedBy: closeRecord.closedBy,
-        employee: closeRecord.employee,
-        ...cashSummary,
-      },
-    },
-    pos_sales: [],
-    pos_expenses: [],
-    pos_pending_orders: [],
+    ...closedTurn(closeRecord),
   }, tx);
 
   return closeRecord;
@@ -265,4 +351,5 @@ module.exports = {
   setValue,
   appendToArray,
   closeRegister,
+  commitPosOperation,
 };

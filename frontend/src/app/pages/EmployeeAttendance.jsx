@@ -21,22 +21,25 @@ export function EmployeeAttendance() {
   const lock = useRef(false);
   const requestSequence = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async signal => {
     const sequence = ++requestSequence.current;
     try {
-      const result = await api.get('/attendance/me');
-      if (sequence !== requestSequence.current) return;
+      const result = await api.get('/attendance/me', { signal });
+      if (sequence !== requestSequence.current || signal?.aborted) return;
       setData(result);
       sample.current = { server: Date.parse(result.serverNow), received: performance.now(), started: result.active ? Date.parse(result.active.startedAt) : null };
       setElapsed(result.active?.elapsedMinutes || 0);
       setError('');
       onAttendanceChange?.(result);
       return result;
-    } catch (err) { if (sequence === requestSequence.current) setError(err.message); }
+    } catch (err) {
+      if (sequence === requestSequence.current && !signal?.aborted) setError(err.message);
+      if (signal) throw err;
+    }
   }, [onAttendanceChange]);
 
   useEffect(() => {
-    const stop = pollVisible(async () => Boolean(await load()), 15000);
+    const stop = pollVisible(load, 30000);
     const tick = setInterval(() => {
       const s = sample.current;
       if (s?.started != null) setElapsed(Math.max(0, Math.floor((s.server + performance.now() - s.received - s.started) / 60000)));
@@ -68,7 +71,7 @@ export function EmployeeAttendance() {
 
   return <div className="max-w-5xl mx-auto space-y-6">
     <div><h1 className="text-2xl font-bold text-gray-900 flex items-center gap-3"><Clock className="text-brand-1" /> Mi jornada</h1><p className="text-gray-500 mt-1">Registrá tu entrada y salida. Tu jornada es independiente de la caja.</p></div>
-    {error && <div role="alert" className="bg-red-50 border border-red-200 text-red-800 p-4 rounded-xl">{error} <button className="underline ml-2" onClick={load}>Actualizar estado</button></div>}
+    {error && <div role="alert" className="bg-red-50 border border-red-200 text-red-800 p-4 rounded-xl">{error} <button className="underline ml-2" onClick={() => load()}>Actualizar estado</button></div>}
     {notice && <div role="status" className="bg-green-50 text-green-800 border border-green-200 rounded-xl p-4 flex gap-2"><CheckCircle2 size={20} />{notice}</div>}
     {requiredStart && <p role="status" className="bg-amber-50 border border-amber-200 text-amber-900 p-4 rounded-xl">Para usar el sistema, primero tenés que iniciar tu jornada de trabajo.</p>}
     {pending && !busy && <p role="status" className="bg-amber-50 text-amber-900 p-4 rounded-xl">Hay una operación sin confirmar. Reintentá para verificarla sin duplicar registros.</p>}

@@ -32,6 +32,7 @@ function createAuthMiddleware(service = subscriptionService) {
             subscription: status,
           });
         }
+        req.subscriptionStatus = status;
       }
       next();
     } catch {

@@ -3,7 +3,7 @@ import { Receipt, ShoppingCart, Clock, Lock, Unlock, X, CheckCircle2, Eye } from
 import { nonNegative, isAllowedDecimalInput, formatMoney, formatMoneyDebit, formatInputNumber, parseInputNumber } from "../utils/numbers.js";
 import { api } from "./api.js";
 import { usePosStore } from "../hooks/usePosStore.js";
-import { closeRegister } from "../utils/register.js";
+import { commitPosOperation } from "../utils/register.js";
 import { calculateExpectedCash } from "../utils/registerCash.js";
 import { RegisterCashSummary } from "../components/RegisterCashSummary.jsx";
 import { getMonthRange } from "../utils/dateRanges.js";
@@ -34,6 +34,7 @@ export function Dashboard() {
     pos_expenses: expenses,
     pos_pending_orders: pendingOrders,
     error: posLoadError,
+    applyChanges,
     refresh: refreshPosStore,
   } = usePosStore();
   const { start, end } = getMonthRange(currentTime);
@@ -47,15 +48,15 @@ export function Dashboard() {
 
   useEffect(() => {
     let mounted = true;
-    const stop = pollVisible(async () => {
+    const stop = pollVisible(async signal => {
       try {
-        const result = await api.get(totalsEndpoint);
-        if (mounted) { setRegisterTotals(result); setTotalsError(""); }
+        const result = await api.get(totalsEndpoint, { signal });
+        if (mounted && !signal.aborted) { setRegisterTotals(result); setTotalsError(""); }
       } catch (error) {
-        if (mounted) setTotalsError(error.message);
-        return false;
+        if (mounted && !signal.aborted) setTotalsError(error.message);
+        throw error;
       }
-    }, 30000, { secondary: true });
+    }, 120000, { secondary: true });
     return () => { mounted = false; stop(); };
   }, [totalsEndpoint, lastClosureId]);
 
@@ -69,11 +70,12 @@ export function Dashboard() {
     try {
       const cashAmount = nonNegative(initialCashInput);
       const newState = { isOpen: true, initialCash: cashAmount, openedAt: new Date().toISOString(), openedBy: userName };
-      await api.post("/store/register_state", newState);
-      await refreshPosStore();
+      const { changes } = await commitPosOperation("open", registerState, { item: newState });
+      applyChanges(changes);
       setInitialCashInput("");
       setModalState("none");
     } catch (err) {
+      if (err.status === 409) refreshPosStore();
       alert(err.message || "Error de conexión. Revisá tu conexión a internet.");
     }
   };
@@ -81,10 +83,11 @@ export function Dashboard() {
   const handleCloseRegister = async () => {
     if (!registerState?.isOpen) return;
     try {
-      await closeRegister({ employee: userName, closedBy: userName });
-      await refreshPosStore();
+      const { changes } = await commitPosOperation("close", registerState, { employee: userName });
+      applyChanges(changes);
       setModalState("closeSuccess");
     } catch (err) {
+      if (err.status === 409) refreshPosStore();
       alert(err.message || "Error al cerrar la caja. Revisá tu conexión a internet.");
     }
   };

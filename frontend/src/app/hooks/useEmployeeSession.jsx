@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
 import { api } from '../pages/api.js';
 import { formatAttendanceDate, pendingKey } from '../utils/attendance.js';
-import { pollVisible } from '../utils/polling.js';
+import { createVisiblePoller } from '../utils/polling.js';
+import { POS_CONTEXT_MAX_AGE_MS } from '../utils/posPolling.js';
+import { onResourceUpdate } from '../utils/resourceUpdates.js';
 
 const ACTIVE_SHIFT = '/attendance/me?view=active';
 
@@ -14,23 +16,56 @@ export function useEmployeeSession() {
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [logoutError, setLogoutError] = useState('');
   const lock = useRef(false), sequence = useRef(0), dialogRef = useRef(null);
+  const lastLive = useRef(0);
+  const lastConfirmation = useRef(0);
   const attendanceChanged = useCallback(result => {
-    sequence.current++; setAttendance(result); setError('');
+    sequence.current++;
+    lastConfirmation.current = Date.now();
+    setAttendance(previous => previous && previous.active?.id === result.active?.id &&
+      previous.active?.startedAt === result.active?.startedAt ? previous : result);
+    setError('');
   }, []);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (signal) => {
     const request = ++sequence.current;
     try {
-      const result = await api.get(ACTIVE_SHIFT);
-      if (request === sequence.current) { setAttendance(result); setError(''); }
-    } catch (err) { if (request === sequence.current) setError(err.message); return false; }
-  }, []);
+      const result = await api.get(ACTIVE_SHIFT, { signal });
+      if (request === sequence.current && !signal?.aborted) attendanceChanged(result);
+    } catch (err) {
+      if (request === sequence.current && !signal?.aborted) setError(err.message);
+      if (signal) throw err;
+    }
+  }, [attendanceChanged]);
   const attendancePageHandlesRefresh = location.pathname === '/employee/attendance' && Boolean(attendance) && !error;
   useEffect(() => {
     // The attendance page refreshes the parent state while it is mounted.
     if (attendancePageHandlesRefresh) return;
-    const stop = pollVisible(refresh, 15000);
-    return () => { sequence.current++; stop(); };
-  }, [refresh, attendancePageHandlesRefresh]);
+    const fallback = createVisiblePoller(signal => {
+      if (Date.now() - lastLive.current >= POS_CONTEXT_MAX_AGE_MS) return refresh(signal);
+    }, 30000);
+    const stopHints = onResourceUpdate('attendance', () => { lastLive.current = 0; fallback.wake(0); }, { local: false });
+    const onLive = ({ detail }) => {
+      if (!detail.attendance || detail.token !== localStorage.getItem('pos_token') ||
+        detail.startedAt < lastConfirmation.current) return;
+      lastLive.current = Date.now();
+      attendanceChanged(detail.attendance);
+    };
+    const onDenied = ({ detail }) => {
+      if (detail.token !== localStorage.getItem('pos_token')) return;
+      sequence.current++;
+      lastConfirmation.current = Date.now();
+      lastLive.current = 0;
+      setError(detail.message);
+    };
+    window.addEventListener('pos:context', onLive);
+    window.addEventListener('pos:attendance-denied', onDenied);
+    return () => {
+      sequence.current++;
+      fallback.stop();
+      stopHints();
+      window.removeEventListener('pos:context', onLive);
+      window.removeEventListener('pos:attendance-denied', onDenied);
+    };
+  }, [refresh, attendanceChanged, attendancePageHandlesRefresh]);
   useEffect(() => { if (logoutShift) dialogRef.current?.focus(); }, [logoutShift]);
   const clearSession = () => {
     localStorage.removeItem('pos_token'); localStorage.removeItem('pos_user'); localStorage.removeItem('userRole');
@@ -70,7 +105,7 @@ export function useEmployeeSession() {
   const requiredStart = attendance !== null && !attendance.active;
   const content = <>
     {logoutError && !logoutShift && <p role="alert" className="mb-4 bg-red-50 text-red-800 rounded-xl p-4">{logoutError}</p>}
-    {error ? <section role="alert" className="bg-white border rounded-xl p-6 space-y-4"><h1 className="text-xl font-bold">No pudimos verificar tu jornada</h1><p>{error}</p><button onClick={refresh} className="bg-brand-1 text-white px-5 py-3 rounded-lg">Reintentar</button></section>
+    {error ? <section role="alert" className="bg-white border rounded-xl p-6 space-y-4"><h1 className="text-xl font-bold">No pudimos verificar tu jornada</h1><p>{error}</p><button onClick={() => refresh()} className="bg-brand-1 text-white px-5 py-3 rounded-lg">Reintentar</button></section>
       : attendance === null ? <p role="status">Verificando tu jornada…</p>
       : requiredStart && location.pathname !== '/employee/attendance' ? <Navigate to="/employee/attendance" replace state={{ returnTo: location.pathname }} />
       : <Outlet context={{ onAttendanceChange: attendanceChanged, requiredStart, returnTo: location.state?.returnTo }} />}

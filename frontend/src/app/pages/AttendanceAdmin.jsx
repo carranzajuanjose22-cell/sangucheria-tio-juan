@@ -33,20 +33,23 @@ export function AttendanceAdmin() {
   const lock = useRef(false);
   const sequence = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async signal => {
     const seq = ++sequence.current;
     if (filters.period === 'custom' && (!filters.from || !filters.to)) {
       setData(null); setError('Elegí las fechas Desde y Hasta para consultar el período.'); return;
     }
     try {
-      const result = await api.get(`/attendance/admin?${new URLSearchParams(filters)}`);
-      if (seq === sequence.current) { setData(result); setEmployees(result.employees); setError(''); }
-    } catch (err) { if (seq === sequence.current) setError(err.message); return false; }
+      const result = await api.get(`/attendance/admin?${new URLSearchParams(filters)}`, { signal });
+      if (seq === sequence.current && !signal?.aborted) { setData(result); setEmployees(result.employees); setError(''); }
+    } catch (err) {
+      if (seq === sequence.current && !signal?.aborted) setError(err.message);
+      if (signal) throw err;
+    }
   }, [filters]);
 
   useEffect(() => {
     setData(null);
-    const stop = pollVisible(load, 30000);
+    const stop = pollVisible(load, 60000, { secondary: true });
     return () => { stop(); sequence.current++; };
   }, [load]);
 
@@ -89,7 +92,7 @@ export function AttendanceAdmin() {
   };
 
   return <div className="max-w-7xl mx-auto space-y-6">
-    <div className="flex flex-wrap justify-between items-start gap-3"><div><h1 className="text-2xl font-bold flex gap-3 items-center"><Clock className="text-brand-1" /> Jornadas laborales</h1><p className="text-gray-500 mt-1">Fichajes individuales · Horarios de Argentina</p></div><button onClick={load} className="flex items-center gap-2 border bg-white rounded-lg px-4 py-2"><RefreshCw size={16} /> Actualizar</button></div>
+    <div className="flex flex-wrap justify-between items-start gap-3"><div><h1 className="text-2xl font-bold flex gap-3 items-center"><Clock className="text-brand-1" /> Jornadas laborales</h1><p className="text-gray-500 mt-1">Fichajes individuales · Horarios de Argentina</p></div><button onClick={() => load()} className="flex items-center gap-2 border bg-white rounded-lg px-4 py-2"><RefreshCw size={16} /> Actualizar</button></div>
     {error && <p role="alert" className="p-4 rounded-xl bg-red-50 text-red-800">{error}</p>}
     {notice && <p role="status" className="p-4 rounded-xl bg-green-50 text-green-800">{notice}</p>}
     <section className="bg-white border rounded-xl p-5 grid sm:grid-cols-2 lg:grid-cols-3 gap-4">

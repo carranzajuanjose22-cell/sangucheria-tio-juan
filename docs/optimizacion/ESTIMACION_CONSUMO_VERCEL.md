@@ -1,5 +1,7 @@
 # Estimación de consumo en Vercel
 
+[Estimación vigente para fase 2](FASE_2_OPTIMIZACION_INVOCACIONES.md#jornadas-y-margen). El consumo informado por Vercel antes del despliegue fue de 981.387 invocaciones con All Projects y 3 h 58 min de CPU. La segunda fase simuló 32.952 solicitudes en 24 h con cuatro terminales y seis ventas por hora por terminal, incluidos OPTIONS. El margen ante el millón equivale a 11.440 solicitudes en 30 jornadas para este escenario. La proyección de CPU de Vercel depende del alcance común de ambas métricas históricas. Las tablas de abajo conservan la proyección de fase 1 y las cuotas de referencia.
+
 El objetivo de referencia es mantenerse debajo de la mitad de cada cuota aplicable. No hay mediciones del equipo de Vercel ni datos de tráfico comercial en el benchmark. Los términos de Hobby lo reservan a uso personal o no comercial. Para este POS con ventas reales, confirmar el plan vigente y la elegibilidad del proyecto antes de promover la rama. Los límites Hobby se muestran como referencia técnica y el trabajo no habilitó servicios ni cambió planes. [Plan Hobby](https://vercel.com/docs/plans/hobby) · [Términos de Vercel](https://vercel.com/legal/terms)
 
 | Recurso | Referencia Hobby | Mitad | Cómo estimar y verificar |

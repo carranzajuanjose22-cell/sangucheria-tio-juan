@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useLocation } from "react-router";
 import { Plus, Minus, Search, Trash2, Receipt, ShoppingCart, Printer, X, Lock, CheckCircle2, ChevronRight, Tag, Unlock, TrendingDown, LayoutGrid, Clock, DollarSign, CreditCard, AppWindow, Gift } from "lucide-react";
 import { api } from "./api.js";
@@ -19,10 +19,15 @@ import {
 import { getUnitProductPrice, normalizeUnitProductsCatalog } from "../utils/unitProductsCatalog.js";
 import { getPromotionSummaryLabel, normalizePromotionsCatalog } from "../utils/promotionsCatalog.js";
 import { usePosStore } from "../hooks/usePosStore.js";
-import { closeRegister, appendSale } from "../utils/register.js";
+import { commitPosOperation } from "../utils/register.js";
 import { calculateExpectedCash } from "../utils/registerCash.js";
 import { RegisterCashSummary } from "../components/RegisterCashSummary.jsx";
-import { pollVisible } from "../utils/polling.js";
+import { createVisiblePoller } from "../utils/polling.js";
+import { POS_CONFIG_MS } from "../utils/posPolling.js";
+import { onResourceUpdate } from "../utils/resourceUpdates.js";
+
+const DEFAULT_PAYMENTS = [{ id: "1", name: "Efectivo", surcharge: 0 }, { id: "2", name: "D\u00e9bito", surcharge: 10 },
+  { id: "3", name: "Transferencia", surcharge: 0 }, { id: "4", name: "QR", surcharge: 5 }];
 
 export function EmployeePos() {
   const location = useLocation();
@@ -50,6 +55,7 @@ export function EmployeePos() {
     pos_expenses: expenses,
     pos_pending_orders: pendingOrders,
     error: posLoadError,
+    applyChanges,
     refresh: refreshPosStore,
   } = usePosStore();
   const [expenseDesc, setExpenseDesc] = useState("");
@@ -77,132 +83,54 @@ export function EmployeePos() {
   const [otherProductModal, setOtherProductModal] = useState(null);
   const [otherProductQuantity, setOtherProductQuantity] = useState(1);
   const [isProcessing, setIsProcessing] = useState(false);
+  const writing = useRef(false);
 
   useEffect(() => {
-    const loadInputs = async () => {
-      try {
-        const data = await api.get("/inputs");
-        setInputs(data);
-      } catch (error) {
-        console.error("Error cargando insumos en POS:", error);
-        return false;
+    const cached = (key, fallback) => {
+      try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+    };
+    const savedCatalog = (key, value) => {
+      if (value == null) return cached(key, null);
+      localStorage.setItem(key, JSON.stringify(value));
+      return value;
+    };
+    const apply = (config) => {
+      if (config.inputs) setInputs(config.inputs);
+      const payments = config.payments?.length ? config.payments : cached("pos_payments", DEFAULT_PAYMENTS);
+      if (config.payments?.length) localStorage.setItem("pos_payments", JSON.stringify(payments));
+      setAvailablePayments(payments);
+      setPayments(prev => prev.length === 0 && payments.length > 0 ? [{ method: payments[0].name, amount: 0 }] : prev);
+
+      const miga = savedCatalog("pos_miga_product", config.catalogs?.MIGA);
+      if (miga) {
+        const catalog = normalizeMigaCatalog(miga);
+        setMigaTitle(catalog.name || "Sándwiches de Miga");
+        setMigaHeaders(catalog.varieties.length > 0 ? catalog.varieties[0].presentations.map(p => p.name)
+          : ["Docena", "Media Docena", "Plancha de 3"]);
+        setMigaMatrix(catalog.varieties.map(v => ({
+          variety: v.name,
+          presentations: Object.fromEntries(v.presentations.map(p => [p.name, { ...p, name: p.name + " de " + v.name }])),
+          varietyData: v,
+        })));
       }
+      setOtherProducts(normalizeUnitProductsCatalog(savedCatalog("pos_other_products", config.catalogs?.OTROS))
+        .products.filter(p => p.name.trim()));
+      setPromotions(normalizePromotionsCatalog(savedCatalog("pos_promotions", config.catalogs?.PROMOCIONES)).promotions);
     };
-    return pollVisible(loadInputs, 10000);
-  }, []);
 
-  useEffect(() => {
-    const loadPayments = async () => {
-      let failed = false;
+    if (navigator.onLine === false) apply({});
+    let previous;
+    const poller = createVisiblePoller(async signal => {
       try {
-        const data = await api.get("/payments");
-        if (data.length > 0) {
-          localStorage.setItem("pos_payments", JSON.stringify(data));
-          setAvailablePayments(data);
-          setPayments((prev) => prev.length === 0 ? [{ method: data[0].name, amount: 0 }] : prev);
-          return;
-        }
-      } catch { failed = true; }
-      // Fallback a cache local si la API no responde
-      const saved = localStorage.getItem("pos_payments");
-      const loaded = saved
-        ? JSON.parse(saved)
-        : [{ id: "1", name: "Efectivo", surcharge: 0 }, { id: "2", name: "Débito", surcharge: 10 }, { id: "3", name: "Transferencia", surcharge: 0 }, { id: "4", name: "QR", surcharge: 5 }];
-      setAvailablePayments(loaded);
-      setPayments((prev) => prev.length === 0 && loaded.length > 0 ? [{ method: loaded[0].name, amount: 0 }] : prev);
-      return !failed;
-    };
-    return pollVisible(loadPayments, 30000);
-  }, []);
-
-  useEffect(() => {
-    const applyMigaData = (parsed) => {
-      const catalog = normalizeMigaCatalog(parsed);
-      setMigaTitle(catalog.name || "Sándwiches de Miga");
-      const headers = catalog.varieties.length > 0 ? catalog.varieties[0].presentations.map((p) => p.name) : ["Docena", "Media Docena", "Plancha de 3"];
-      setMigaHeaders(headers);
-      setMigaMatrix(catalog.varieties.map((v) => {
-        const presObj = {};
-        v.presentations.forEach((p) => { presObj[p.name] = { ...p, name: `${p.name} de ${v.name}` }; });
-        return { variety: v.name, presentations: presObj, varietyData: v };
-      }));
-    };
-
-    const loadMigaFromApi = async () => {
-      try {
-        const data = await api.get("/catalog/MIGA");
-        if (!data) return;
-        localStorage.setItem("pos_miga_product", JSON.stringify(data));
-        applyMigaData(data);
+        const config = await api.get("/store/pos/config", { signal });
+        if (!signal.aborted && previous !== config) { apply(config); previous = config; }
       } catch (error) {
-        const savedProduct = localStorage.getItem("pos_miga_product");
-        if (savedProduct) applyMigaData(JSON.parse(savedProduct));
-        return error.status === 404;
+        if (!signal.aborted && !previous) { previous = {}; apply(previous); }
+        throw error;
       }
-    };
-
-    const stop = pollVisible(loadMigaFromApi, 30000);
-    const onCatalogUpdate = () => loadMigaFromApi();
-    window.addEventListener("catalog-updated", onCatalogUpdate);
-    return () => {
-      stop();
-      window.removeEventListener("catalog-updated", onCatalogUpdate);
-    };
-  }, []);
-
-  useEffect(() => {
-    const applyOtherProducts = (parsed) => {
-      const catalog = normalizeUnitProductsCatalog(parsed);
-      setOtherProducts(catalog.products.filter((p) => p.name.trim()));
-    };
-
-    const loadOtherFromApi = async () => {
-      try {
-        const data = await api.get("/catalog/OTROS");
-        localStorage.setItem("pos_other_products", JSON.stringify(data));
-        applyOtherProducts(data);
-      } catch (error) {
-        const saved = localStorage.getItem("pos_other_products");
-        if (saved) applyOtherProducts(JSON.parse(saved));
-        else setOtherProducts([]);
-        return error.status === 404;
-      }
-    };
-
-    const stop = pollVisible(loadOtherFromApi, 30000);
-    const onCatalogUpdate = () => loadOtherFromApi();
-    window.addEventListener("catalog-updated", onCatalogUpdate);
-    return () => {
-      stop();
-      window.removeEventListener("catalog-updated", onCatalogUpdate);
-    };
-  }, []);
-
-  useEffect(() => {
-    const applyPromotions = (parsed) => {
-      setPromotions(normalizePromotionsCatalog(parsed).promotions);
-    };
-
-    const loadPromotionsFromApi = async () => {
-      try {
-        const data = await api.get("/catalog/PROMOCIONES");
-        localStorage.setItem("pos_promotions", JSON.stringify(data));
-        applyPromotions(data);
-      } catch (error) {
-        const saved = localStorage.getItem("pos_promotions");
-        if (saved) applyPromotions(JSON.parse(saved));
-        else setPromotions([]);
-        return error.status === 404;
-      }
-    };
-
-    const stop = pollVisible(loadPromotionsFromApi, 30000);
-    const onCatalogUpdate = () => loadPromotionsFromApi();
-    window.addEventListener("catalog-updated", onCatalogUpdate);
-    return () => {
-      stop();
-      window.removeEventListener("catalog-updated", onCatalogUpdate);
-    };
+    }, POS_CONFIG_MS);
+    const stopHints = onResourceUpdate("config", () => poller.wake(0));
+    return () => { poller.stop(); stopHints(); };
   }, []);
 
   const currentDate = new Date().toLocaleDateString("es-AR", { weekday: "long", year: "numeric", month: "long", day: "numeric" });
@@ -425,9 +353,7 @@ export function EmployeePos() {
       advanceAmount: nonNegative(advanceAmount)
     };
     try {
-      const updated = [...pendingOrders, newOrder];
-      await api.post("/store/pos_pending_orders", updated);
-      await refreshPosStore();
+      await submitOperation("order", { item: newOrder });
       setCart([]);
       setCustomerName("");
       setAdvanceNote("");
@@ -462,9 +388,7 @@ export function EmployeePos() {
     if (isProcessing) return;
     setIsProcessing(true);
     try {
-      const updated = pendingOrders.filter(o => o.id !== id);
-      await api.post("/store/pos_pending_orders", updated);
-      await refreshPosStore();
+      await submitOperation("remove-order", { id });
     } catch (err) {
       alert("Error al entregar la orden.");
     } finally {
@@ -477,9 +401,7 @@ export function EmployeePos() {
     if (confirm("¿Estás seguro de descartar este pedido?")) {
       setIsProcessing(true);
       try {
-        const updated = pendingOrders.filter(o => o.id !== id);
-        await api.post("/store/pos_pending_orders", updated);
-        await refreshPosStore();
+        await submitOperation("remove-order", { id });
       } catch (err) {
         alert("Error al descartar la orden.");
       } finally {
@@ -522,23 +444,11 @@ export function EmployeePos() {
       registerNumber: "Caja 01",
     };
     try {
-      await appendSale(newSale);
-      setLastSale(newSale);
-
-      if (payingOrder.keepInPrep) {
-        const newPrepOrder = {
-          ...payingOrder,
-          isPaid: true,
-          advanceNote: payingOrder.advanceNote || "Pagado"
-        };
-        const updatedPending = [...pendingOrders, newPrepOrder];
-        await api.post("/store/pos_pending_orders", updatedPending);
-      } else {
-        const updatedPending = pendingOrders.filter(o => o.id !== payingOrder.id);
-        await api.post("/store/pos_pending_orders", updatedPending);
-      }
-
-      await refreshPosStore();
+      const prepared = payingOrder.keepInPrep ? {
+        ...payingOrder, isPaid: true, advanceNote: payingOrder.advanceNote || "Pagado",
+      } : undefined;
+      const { sale } = await submitOperation("sale", { item: newSale, prepared, fromPending: !payingOrder.isDirectCharge });
+      setLastSale(sale);
 
     if (payingOrder.isDirectCharge) {
       setCart([]);
@@ -562,8 +472,7 @@ export function EmployeePos() {
     try {
       const cashAmount = nonNegative(initialCashInput);
       const newState = { isOpen: true, initialCash: cashAmount, openedAt: new Date().toISOString(), openedBy: userName };
-      await api.post("/store/register_state", newState);
-      await refreshPosStore();
+      await submitOperation("open", { item: newState });
       setInitialCashInput("");
       setModalState("none");
     } catch (err) {
@@ -576,10 +485,7 @@ export function EmployeePos() {
       const amount = nonNegative(expenseAmount);
       if (!expenseDesc.trim() || amount <= 0) { alert("Por favor ingresa una descripción y un monto válido"); return; }
       const newExpense = { id: Math.random().toString(36).substr(2, 9), date: new Date().toISOString(), description: expenseDesc.trim(), amount, employee: userName };
-      const existingExpenses = await api.get("/store/pos_expenses").catch(() => []) || [];
-      const updatedExpenses = [...existingExpenses, newExpense];
-      await api.post("/store/pos_expenses", updatedExpenses);
-      await refreshPosStore();
+      await submitOperation("expense", { item: newExpense });
       setExpenseDesc(""); setExpenseAmount(""); setModalState("none");
     } catch (err) {
       alert("Error al registrar el gasto.");
@@ -589,13 +495,27 @@ export function EmployeePos() {
   const handleCloseRegister = async () => {
     if (!registerState?.isOpen) return;
     try {
-      await closeRegister({ employee: userName, closedBy: userName });
-      await refreshPosStore();
+      await submitOperation("close", { employee: userName });
       setModalState("closeSuccess");
     } catch (err) {
       alert(err.message || "Error al cerrar la caja. Revisá tu conexión a internet.");
     }
   };
+
+  async function submitOperation(kind, fields) {
+    if (writing.current) throw new Error("Esperá a que termine la operación anterior.");
+    writing.current = true;
+    try {
+      const result = await commitPosOperation(kind, registerState, fields);
+      applyChanges(result.changes);
+      return result;
+    } catch (error) {
+      if (error.status === 409) refreshPosStore();
+      throw error;
+    } finally {
+      writing.current = false;
+    }
+  }
 
   return (
     <div className="max-w-7xl mx-auto flex flex-col gap-6 pb-8">

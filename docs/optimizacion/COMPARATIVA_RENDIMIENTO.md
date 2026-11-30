@@ -1,5 +1,7 @@
 # Comparativa de rendimiento
 
+La [comparación de fase 2](FASE_2_OPTIMIZACION_INVOCACIONES.md#medición-local) mide originales, fase 1 y fase 2 con el sondeo completo, además de una jornada virtual de 24 h con HTTP real. Esta página conserva el benchmark inicial centrado en una operación por vez.
+
 Medición en Windows, Node 26.13.1, Express real y SQLite/libSQL local. La base desechable contiene 1.000 cierres, 40 tickets por cierre, 40 tickets activos y una compra. Cada escenario usa cuatro tandas con 1, 4, 10 y 20 sesiones concurrentes y una tanda previa de calentamiento. Se cuentan solicitudes HTTP, sentencias que llegan al cliente SQL y bytes de cuerpo. La muestra antes precede a los cambios de código.
 
 | Operación | Usuarios | HTTP antes → después | SQL antes → después | Bytes antes → después | CPU de proceso (ms) | p95 por tanda de un usuario (ms) | RSS máximo (MiB) |

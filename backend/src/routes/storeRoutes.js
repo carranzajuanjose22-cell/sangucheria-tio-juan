@@ -5,6 +5,14 @@ const { createHash } = require('node:crypto');
 const router = express.Router();
 const { authMiddleware, adminOnly } = require('../middleware/auth');
 const storeService = require('../services/storeService');
+const { client } = require('../db');
+const { createAttendanceService } = require('../services/attendanceService');
+const { getPosCatalogs } = require('../services/catalogService');
+const { getAllInputs } = require('../services/inputService');
+const { getAllPayments } = require('../services/paymentService');
+
+const attendance = createAttendanceService(client);
+const LIVE_KEYS = ['register_state', 'pos_sales', 'pos_expenses', 'pos_pending_orders'];
 
 router.use(authMiddleware);
 router.use((_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next(); });
@@ -21,6 +29,49 @@ function sendIfChanged(req, res, body) {
   if (req.get('If-None-Match') === tag) return res.status(304).end();
   return res.type('json').send(body);
 }
+
+router.get('/pos/live', async (req, res, next) => {
+  try {
+    const keys = req.query.view === 'sales' ? ['register_state', 'pos_sales'] : LIVE_KEYS;
+    const isEmployee = !['Admin', 'Creador'].includes(req.user.role);
+    const [values, shift] = await Promise.all([
+      storeService.getRawValues(keys),
+      isEmployee ? attendance.me(req.user, true) : null,
+    ]);
+    // Volatile clock fields are unnecessary for the gate and would invalidate every ETag.
+    const context = {
+      subscription: req.subscriptionStatus ?? null,
+      ...(shift && { attendance: { active: shift.active ? { id: shift.active.id, startedAt: shift.active.startedAt } : null } }),
+    };
+    const hash = createHash('sha256');
+    for (const [key, raw] of values) hash.update(key).update('\0').update(raw).update('\0');
+    const turnTag = hash.digest('base64url');
+    const tag = strongTag(JSON.stringify(context) + turnTag);
+    res.set('ETag', tag);
+    if (req.get('If-None-Match') === tag) return res.status(304).end();
+    res.json({ ...context, turnTag, turn: Object.fromEntries(values.map(([key, raw]) => [key, JSON.parse(raw)])) });
+  } catch (error) {
+    res.removeHeader('ETag');
+    if (error.status === 403) return res.status(403).json({ error: error.message, code: 'POS_ATTENDANCE_DENIED' });
+    next(error);
+  }
+});
+
+router.get('/pos/config', async (req, res, next) => {
+  try {
+    const [catalogs, inputs, payments] = await Promise.all([getPosCatalogs(), getAllInputs(), getAllPayments()]);
+    sendIfChanged(req, res, JSON.stringify({ catalogs, inputs, payments }));
+  } catch (error) { next(error); }
+});
+
+router.post('/pos/operation', async (req, res, next) => {
+  try {
+    res.json(await storeService.commitPosOperation(req.body));
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
 
 router.get('/snapshot', async (req, res, next) => {
   const keys = typeof req.query.keys === 'string' ? [...new Set(req.query.keys.split(','))].sort() : [];

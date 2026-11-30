@@ -22,7 +22,7 @@ const subscriptionRoutes = require('./routes/subscriptionRoutes');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(cors({ maxAge: 600, exposedHeaders: ['ETag'] }));
+app.use(cors({ maxAge: 600, exposedHeaders: ['ETag', 'Retry-After'] }));
 app.use(express.json({ strict: false }));
 
 app.get('/api/ping', (_req, res) => {

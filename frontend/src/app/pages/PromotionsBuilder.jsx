@@ -65,7 +65,6 @@ export function PromotionsBuilder() {
       const normalized = normalizePromotionsCatalog(catalog);
       await api.post("/catalog/PROMOCIONES", normalized);
       localStorage.setItem("pos_promotions", JSON.stringify(normalized));
-      window.dispatchEvent(new Event("catalog-updated"));
       setCatalog(normalized);
       setHasUnsavedChanges(false);
       alert("Promociones guardadas correctamente.");

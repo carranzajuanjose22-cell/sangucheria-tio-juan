@@ -1,5 +1,7 @@
 # Optimizaciones realizadas
 
+La [fase 2](FASE_2_OPTIMIZACION_INVOCACIONES.md#cambios-operativos) mantiene la paginación, ETag, carga diferida y arranque de fase 1. Agrega lectura adaptativa del turno de 12/15/60 s, configuración agrupada, revalidación de sesión y jornada en la lectura del POS, transacciones por operación y aplicación inmediata de las respuestas de escritura. Los resultados históricos de fase 1 se conservan abajo.
+
 | Problema | Archivos | Solución | Antes → después | Impacto y riesgos | Pruebas |
 | --- | --- | --- | --- | --- | --- |
 | Preparación de esquema en instancias Vercel | `backend/src/index.js`, `backend/src/routes/attendanceRoutes.js` | El arranque en Vercel exporta el handler con el esquema ya preparado. Desarrollo conserva su flujo existente. | 19 → 0 sentencias en arranque local | Menos arranques con trabajo en Turso. El Preview y la base existente necesitan tablas y filas de configuración previas. | Benchmark y arranque aislado |

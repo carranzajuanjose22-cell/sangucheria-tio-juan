@@ -391,7 +391,6 @@ export function ProductBuilder({ customInputs = [] }) {
       try {
         await api.post("/catalog/MIGA", normalizeMigaCatalog(product));
         localStorage.setItem("pos_miga_product", JSON.stringify(product));
-        window.dispatchEvent(new Event("catalog-updated"));
         setHasUnsavedChanges(false);
         alert("Catálogo guardado correctamente en la base de datos.");
       } catch {
