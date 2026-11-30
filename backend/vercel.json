@@ -1,5 +1,10 @@
 {
   "version": 2,
+  "git": {
+    "deploymentEnabled": {
+      "perf/vercel-recursos": false
+    }
+  },
   "builds": [
     {
       "src": "src/index.js",

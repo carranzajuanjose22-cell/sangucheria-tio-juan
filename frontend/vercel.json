@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "perf/vercel-recursos": false
+    }
+  },
   "rewrites": [
     {
       "source": "/(.*)",
