@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { Clock } from 'lucide-react';
 import { api } from '../pages/api.js';
 import { formatMinutes } from '../utils/attendance.js';
+import { pollVisible } from '../utils/polling.js';
 
 export function AttendanceSummary({ period }) {
   const [data, setData] = useState(null);
@@ -11,11 +12,11 @@ export function AttendanceSummary({ period }) {
     let mounted = true;
     setData(null);
     const load = async () => {
-      try { const result = await api.get(`/attendance/admin?period=${period}`); if (mounted) { setData(result); setError(''); } }
-      catch (err) { if (mounted) setError(err.message); }
+      try { const result = await api.get(`/attendance/admin?period=${period}&summary=1`); if (mounted) { setData(result); setError(''); } }
+      catch (err) { if (mounted) setError(err.message); return false; }
     };
-    load(); const timer = setInterval(load, 15000);
-    return () => { mounted = false; clearInterval(timer); };
+    const stop = pollVisible(load, 30000, { secondary: true });
+    return () => { mounted = false; stop(); };
   }, [period]);
   return <section className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden"><div className="px-6 py-4 border-b bg-gray-50"><h3 className="text-lg font-bold flex items-center gap-2"><Clock size={20} /> Horas trabajadas por empleada</h3><p className="text-sm text-gray-500 mt-1">Solo jornadas finalizadas. Los históricos de caja se consultan por separado.</p></div><div className="p-6 space-y-4">
     {error && <p role="alert" className="text-red-700">{error}</p>}

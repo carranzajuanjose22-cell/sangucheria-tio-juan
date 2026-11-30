@@ -6,13 +6,10 @@ function getToken() {
   return localStorage.getItem("pos_token");
 }
 
-function getAuthHeaders() {
-  const token = getToken();
-  return {
-    "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-  };
-}
+const reads = new Map();
+const snapshots = new Map();
+let cacheToken;
+let writeVersion = 0;
 
 function handleSessionExpired() {
   localStorage.removeItem("pos_token");
@@ -20,11 +17,14 @@ function handleSessionExpired() {
   window.location.href = "/";
 }
 
-async function request(method, endpoint, data) {
-  const requestToken = getToken();
+async function request(method, endpoint, data, requestToken, snapshot, version) {
   const options = {
     method,
-    headers: getAuthHeaders(),
+    headers: {
+      ...(data !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(requestToken ? { Authorization: `Bearer ${requestToken}` } : {}),
+      ...(snapshot ? { "If-None-Match": snapshot.tag } : {}),
+    },
     ...(endpoint.startsWith("/subscription") ? { cache: "no-store" } : {}),
   };
 
@@ -44,6 +44,8 @@ async function request(method, endpoint, data) {
     throw new Error("Sesión expirada");
   }
 
+  if (response.status === 304 && snapshot) return snapshot.data;
+
   if (!response.ok) {
     const errData = await response.json().catch(() => null);
     if (errData?.code === "SUBSCRIPTION_EXPIRED" && errData.subscription) {
@@ -52,16 +54,41 @@ async function request(method, endpoint, data) {
     throw Object.assign(new Error(errData?.error || `Error en la petición ${method}`), { status: response.status });
   }
 
-  if (response.status === 204) {
-    return null;
+  if (method !== "GET") {
+    writeVersion++;
+    reads.clear();
   }
+  if (response.status === 204) return null;
+  const result = await response.json();
+  const tag = response.headers.get("ETag");
+  if (tag && endpoint.startsWith("/store/") && !tag.startsWith("W/") && method === "GET"
+    && cacheToken === requestToken && writeVersion === version) {
+    snapshots.delete(endpoint);
+    snapshots.set(endpoint, { tag, data: result });
+    if (snapshots.size > 8) snapshots.delete(snapshots.keys().next().value);
+  }
+  return result;
+}
 
-  return response.json();
+function get(endpoint) {
+  const token = getToken();
+  if (cacheToken !== token) {
+    cacheToken = token;
+    reads.clear();
+    snapshots.clear();
+  }
+  const pending = reads.get(endpoint);
+  if (pending) return pending;
+  const result = request("GET", endpoint, undefined, token, snapshots.get(endpoint), writeVersion).finally(() => {
+    if (reads.get(endpoint) === result) reads.delete(endpoint);
+  });
+  reads.set(endpoint, result);
+  return result;
 }
 
 export const api = {
-  get: (endpoint) => request("GET", endpoint),
-  post: (endpoint, data) => request("POST", endpoint, data),
-  put: (endpoint, data) => request("PUT", endpoint, data),
-  delete: (endpoint) => request("DELETE", endpoint),
+  get,
+  post: (endpoint, data) => request("POST", endpoint, data, getToken()),
+  put: (endpoint, data) => request("PUT", endpoint, data, getToken()),
+  delete: (endpoint) => request("DELETE", endpoint, undefined, getToken()),
 };

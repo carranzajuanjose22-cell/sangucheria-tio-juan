@@ -22,6 +22,7 @@ import { usePosStore } from "../hooks/usePosStore.js";
 import { closeRegister, appendSale } from "../utils/register.js";
 import { calculateExpectedCash } from "../utils/registerCash.js";
 import { RegisterCashSummary } from "../components/RegisterCashSummary.jsx";
+import { pollVisible } from "../utils/polling.js";
 
 export function EmployeePos() {
   const location = useLocation();
@@ -48,6 +49,7 @@ export function EmployeePos() {
     pos_sales: sales,
     pos_expenses: expenses,
     pos_pending_orders: pendingOrders,
+    error: posLoadError,
     refresh: refreshPosStore,
   } = usePosStore();
   const [expenseDesc, setExpenseDesc] = useState("");
@@ -83,15 +85,15 @@ export function EmployeePos() {
         setInputs(data);
       } catch (error) {
         console.error("Error cargando insumos en POS:", error);
+        return false;
       }
     };
-    loadInputs();
-    const interval = setInterval(loadInputs, 10000);
-    return () => clearInterval(interval);
+    return pollVisible(loadInputs, 10000);
   }, []);
 
   useEffect(() => {
     const loadPayments = async () => {
+      let failed = false;
       try {
         const data = await api.get("/payments");
         if (data.length > 0) {
@@ -100,7 +102,7 @@ export function EmployeePos() {
           setPayments((prev) => prev.length === 0 ? [{ method: data[0].name, amount: 0 }] : prev);
           return;
         }
-      } catch {}
+      } catch { failed = true; }
       // Fallback a cache local si la API no responde
       const saved = localStorage.getItem("pos_payments");
       const loaded = saved
@@ -108,10 +110,9 @@ export function EmployeePos() {
         : [{ id: "1", name: "Efectivo", surcharge: 0 }, { id: "2", name: "Débito", surcharge: 10 }, { id: "3", name: "Transferencia", surcharge: 0 }, { id: "4", name: "QR", surcharge: 5 }];
       setAvailablePayments(loaded);
       setPayments((prev) => prev.length === 0 && loaded.length > 0 ? [{ method: loaded[0].name, amount: 0 }] : prev);
+      return !failed;
     };
-    loadPayments();
-    const interval = setInterval(loadPayments, 30000);
-    return () => clearInterval(interval);
+    return pollVisible(loadPayments, 30000);
   }, []);
 
   useEffect(() => {
@@ -133,18 +134,18 @@ export function EmployeePos() {
         if (!data) return;
         localStorage.setItem("pos_miga_product", JSON.stringify(data));
         applyMigaData(data);
-      } catch {
+      } catch (error) {
         const savedProduct = localStorage.getItem("pos_miga_product");
         if (savedProduct) applyMigaData(JSON.parse(savedProduct));
+        return error.status === 404;
       }
     };
 
-    loadMigaFromApi();
-    const interval = setInterval(loadMigaFromApi, 30000);
+    const stop = pollVisible(loadMigaFromApi, 30000);
     const onCatalogUpdate = () => loadMigaFromApi();
     window.addEventListener("catalog-updated", onCatalogUpdate);
     return () => {
-      clearInterval(interval);
+      stop();
       window.removeEventListener("catalog-updated", onCatalogUpdate);
     };
   }, []);
@@ -160,19 +161,19 @@ export function EmployeePos() {
         const data = await api.get("/catalog/OTROS");
         localStorage.setItem("pos_other_products", JSON.stringify(data));
         applyOtherProducts(data);
-      } catch {
+      } catch (error) {
         const saved = localStorage.getItem("pos_other_products");
         if (saved) applyOtherProducts(JSON.parse(saved));
         else setOtherProducts([]);
+        return error.status === 404;
       }
     };
 
-    loadOtherFromApi();
-    const interval = setInterval(loadOtherFromApi, 30000);
+    const stop = pollVisible(loadOtherFromApi, 30000);
     const onCatalogUpdate = () => loadOtherFromApi();
     window.addEventListener("catalog-updated", onCatalogUpdate);
     return () => {
-      clearInterval(interval);
+      stop();
       window.removeEventListener("catalog-updated", onCatalogUpdate);
     };
   }, []);
@@ -187,19 +188,19 @@ export function EmployeePos() {
         const data = await api.get("/catalog/PROMOCIONES");
         localStorage.setItem("pos_promotions", JSON.stringify(data));
         applyPromotions(data);
-      } catch {
+      } catch (error) {
         const saved = localStorage.getItem("pos_promotions");
         if (saved) applyPromotions(JSON.parse(saved));
         else setPromotions([]);
+        return error.status === 404;
       }
     };
 
-    loadPromotionsFromApi();
-    const interval = setInterval(loadPromotionsFromApi, 30000);
+    const stop = pollVisible(loadPromotionsFromApi, 30000);
     const onCatalogUpdate = () => loadPromotionsFromApi();
     window.addEventListener("catalog-updated", onCatalogUpdate);
     return () => {
-      clearInterval(interval);
+      stop();
       window.removeEventListener("catalog-updated", onCatalogUpdate);
     };
   }, []);
@@ -598,6 +599,7 @@ export function EmployeePos() {
 
   return (
     <div className="max-w-7xl mx-auto flex flex-col gap-6 pb-8">
+      {posLoadError && <p role="alert" className="text-red-700">No se pudo actualizar el turno. {posLoadError}</p>}
       <div className="flex flex-wrap items-center justify-between bg-white p-4 rounded-xl shadow-sm border border-gray-200">
         <div>
           <h1 className="text-xl font-bold text-gray-900 capitalize">{currentDate}</h1>

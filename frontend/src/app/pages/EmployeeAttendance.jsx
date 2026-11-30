@@ -4,6 +4,7 @@ import { useNavigate, useOutletContext } from 'react-router';
 import { api } from './api.js';
 import { AttendanceStatus } from '../components/AttendanceStatus.jsx';
 import { formatAttendanceDate, formatMinutes, pendingKey } from '../utils/attendance.js';
+import { pollVisible } from '../utils/polling.js';
 
 export function EmployeeAttendance() {
   const { onAttendanceChange, requiredStart, returnTo } = useOutletContext() || {};
@@ -35,15 +36,12 @@ export function EmployeeAttendance() {
   }, [onAttendanceChange]);
 
   useEffect(() => {
-    load();
-    const poll = setInterval(load, 15000);
+    const stop = pollVisible(async () => Boolean(await load()), 15000);
     const tick = setInterval(() => {
       const s = sample.current;
       if (s?.started != null) setElapsed(Math.max(0, Math.floor((s.server + performance.now() - s.received - s.started) / 60000)));
     }, 1000);
-    const visible = () => { if (document.visibilityState === 'visible') load(); };
-    document.addEventListener('visibilitychange', visible);
-    return () => { clearInterval(poll); clearInterval(tick); document.removeEventListener('visibilitychange', visible); requestSequence.current++; };
+    return () => { stop(); clearInterval(tick); requestSequence.current++; };
   }, [load]);
 
   const act = async () => {

@@ -1,11 +1,12 @@
 'use strict';
 
 const DAY_MS = 86400000;
+const businessFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: 'numeric', day: 'numeric',
+});
 
 function businessDate(date) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Argentina/Buenos_Aires', year: 'numeric', month: 'numeric', day: 'numeric',
-  }).formatToParts(date);
+  const parts = businessFormatter.formatToParts(date);
   return Object.fromEntries(parts.map(({ type, value }) => [type, Number(value)]));
 }
 
@@ -52,7 +53,9 @@ function invalid(message) {
 
 function createSubscriptionService(client, clock = () => new Date()) {
   async function getConfig() {
-    const result = await client.execute({ sql: 'SELECT * FROM Subscription WHERE id = ?', args: ['main'] });
+    const result = await client.execute({
+      sql: 'SELECT cutoffDay, paidThrough, blocked, paymentWarning, updatedAt FROM Subscription WHERE id = ?', args: ['main'],
+    });
     return result.rows[0] || {};
   }
   async function getStatus() {

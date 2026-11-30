@@ -2,6 +2,10 @@
 import { Archive, DollarSign, Calendar, Eye, X, Receipt, Tag, TrendingUp, Filter, TrendingDown } from "lucide-react";
 import { api } from "./api.js";
 import { formatMoney, formatMoneyDebit } from "../utils/numbers.js";
+import { pollVisible } from "../utils/polling.js";
+
+const PAGE_SIZE = 50;
+const LEGACY_NAMES = ["Colaborador #1", "Colaborador"];
 
 export function Registers() {
   const [registers, setRegisters] = useState([]);
@@ -9,16 +13,39 @@ export function Registers() {
   const [filterDate, setFilterDate] = useState("");
   const [filterEmployee, setFilterEmployee] = useState("");
   const [systemUsers, setSystemUsers] = useState([]);
+  const [registerEmployees, setRegisterEmployees] = useState([]);
+  const [page, setPage] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [detailBusy, setDetailBusy] = useState(false);
 
   useEffect(() => {
-    const load = async () => {
-      const saved = await api.get("/store/pos_registers").catch(() => []);
-      setRegisters(saved || []);
-    };
-    load();
-    const interval = setInterval(load, 10000);
-    return () => clearInterval(interval);
-  }, []);
+    let mounted = true;
+    const query = new URLSearchParams({ limit: PAGE_SIZE, offset: page * PAGE_SIZE });
+    if (filterEmployee) query.set("employee", filterEmployee);
+    if (filterDate) {
+      // Preserve the local-calendar comparison used by the existing filter.
+      const start = new Date(filterDate);
+      if (!Number.isFinite(start.getTime())) return;
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(start);
+      end.setHours(23, 59, 59, 999);
+      query.set("start", start.toISOString());
+      query.set("end", end.toISOString());
+    }
+    setLoading(true);
+    const stop = pollVisible(async () => {
+      try {
+        const result = await api.get(`/store/registers?${query}`);
+        if (mounted) { setRegisters(result.items); setHasMore(result.hasMore); setError(""); }
+      } catch (err) {
+        if (mounted) { setError(err.message); setRegisters([]); setHasMore(false); }
+        return false;
+      } finally { if (mounted) setLoading(false); }
+    }, 30000, { secondary: true });
+    return () => { mounted = false; stop(); };
+  }, [filterDate, filterEmployee, page]);
 
   useEffect(() => {
     api.get("/users")
@@ -27,21 +54,26 @@ export function Registers() {
         setSystemUsers(filtered.map((u) => u.name || u.email));
       })
       .catch(() => {});
+    let mounted = true;
+    const stop = pollVisible(async () => {
+      const data = await api.get("/store/register-employees");
+      if (mounted) setRegisterEmployees(data);
+    }, 60000, { secondary: true });
+    return () => { mounted = false; stop(); };
   }, []);
 
-  const filteredRegisters = registers.filter((record) => {
-    const matchesDate = !filterDate || new Date(record.date).toLocaleDateString("es-AR") === new Date(filterDate).toLocaleDateString("es-AR");
-    const matchesEmployee = !filterEmployee || record.employee === filterEmployee;
-    return matchesDate && matchesEmployee;
-  });
-
-  const LEGACY_NAMES = ["Colaborador #1", "Colaborador"];
+  const openRegister = async (record) => {
+    setDetailBusy(true);
+    try { setSelectedRegister(await api.get(`/store/registers/${encodeURIComponent(record.id)}`)); }
+    catch (err) { setError(err.message); }
+    finally { setDetailBusy(false); }
+  };
 
   // Unión de usuarios del sistema + usuarios reales de registros históricos (sin duplicados ni nombres legacy)
   const allFilterUsers = Array.from(
     new Set([
       ...systemUsers,
-      ...registers.map((r) => r.employee).filter((e) => e && !LEGACY_NAMES.includes(e)),
+      ...registerEmployees.filter((e) => e && !LEGACY_NAMES.includes(e)),
     ])
   );
 
@@ -78,24 +110,25 @@ export function Registers() {
               <label className="block text-sm font-medium text-gray-700 mb-1">Fecha</label>
               <div className="relative">
                 <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4" />
-                <input type="date" value={filterDate} onChange={(e) => setFilterDate(e.target.value)} className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-brand-2" />
+                <input type="date" value={filterDate} onChange={(e) => { setFilterDate(e.target.value); setPage(0); }} className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-brand-2" />
               </div>
             </div>
             <div className="flex-1 min-w-[200px]">
               <label className="block text-sm font-medium text-gray-700 mb-1">Usuario</label>
-              <select value={filterEmployee} onChange={(e) => setFilterEmployee(e.target.value)} className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-brand-2 bg-white">
+              <select value={filterEmployee} onChange={(e) => { setFilterEmployee(e.target.value); setPage(0); }} className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-brand-2 bg-white">
                 <option value="">Todos los usuarios</option>
                 {allFilterUsers.map((emp) => <option key={emp} value={emp}>{emp}</option>)}
               </select>
             </div>
             {(filterDate || filterEmployee) && (
               <div className="flex items-end">
-                <button onClick={() => { setFilterDate(""); setFilterEmployee(""); }} className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg">Limpiar Filtros</button>
+                <button onClick={() => { setFilterDate(""); setFilterEmployee(""); setPage(0); }} className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg">Limpiar Filtros</button>
               </div>
             )}
           </div>
         </div>
 
+        {error && <p role="alert" className="px-6 py-3 text-red-700">{error}</p>}
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
@@ -109,15 +142,15 @@ export function Registers() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
-              {filteredRegisters.length === 0 ? (
+              {loading || registers.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-6 py-12 text-center text-gray-500">
                     <Archive className="w-12 h-12 mx-auto text-gray-300 mb-3" />
-                    {registers.length === 0 ? "No hay registros de cajas cerradas aún." : "No se encontraron registros con los filtros aplicados."}
+                    {loading ? "Cargando cierres..." : !filterDate && !filterEmployee ? "No hay registros de cajas cerradas aún." : "No se encontraron registros con los filtros aplicados."}
                   </td>
                 </tr>
               ) : (
-                filteredRegisters.map((record) => (
+                registers.map((record) => (
                   <tr key={record.id} className="hover:bg-gray-50">
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-2">
@@ -136,7 +169,7 @@ export function Registers() {
                       {record.totalExpenses ? <span className="text-brand-1 text-xs block">{formatMoneyDebit(record.totalExpenses)} (Gastos)</span> : null}
                     </td>
                     <td className="px-6 py-4 text-center">
-                      <button onClick={() => setSelectedRegister(record)} className="p-2 text-gray-400 hover:text-brand-1 rounded-lg hover:bg-brand-4">
+                      <button onClick={() => openRegister(record)} disabled={detailBusy} aria-label="Ver detalle de caja" className="p-2 text-gray-400 hover:text-brand-1 rounded-lg hover:bg-brand-4">
                         <Eye size={18} />
                       </button>
                     </td>
@@ -146,6 +179,11 @@ export function Registers() {
             </tbody>
           </table>
         </div>
+        {(page > 0 || hasMore) && <nav aria-label="Páginas de cierres" className="flex items-center justify-end gap-4 border-t px-6 py-3 text-sm">
+          <button disabled={loading || page === 0} onClick={() => setPage(page - 1)} className="disabled:text-gray-400">Anterior</button>
+          <span>Página {page + 1}</span>
+          <button disabled={loading || !hasMore} onClick={() => setPage(page + 1)} className="disabled:text-gray-400">Siguiente</button>
+        </nav>}
       </div>
 
       {selectedRegister && (

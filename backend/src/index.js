@@ -22,7 +22,7 @@ const subscriptionRoutes = require('./routes/subscriptionRoutes');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(cors());
+app.use(cors({ maxAge: 600, exposedHeaders: ['ETag'] }));
 app.use(express.json({ strict: false }));
 
 app.get('/api/ping', (_req, res) => {
@@ -102,7 +102,6 @@ async function initDb() {
 }
 
 if (process.env.VERCEL) {
-  ensureTables().catch((err) => console.error('❌ Error al verificar tablas en Vercel:', err));
   module.exports = app;
 } else {
   initDb().then(() => {

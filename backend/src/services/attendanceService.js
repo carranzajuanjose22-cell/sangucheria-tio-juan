@@ -1,9 +1,26 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { bounds, durationMinutes, shiftView, totalMinutes, validDate } = require('../utils/attendanceTime');
+const { bounds, durationMinutes, REVIEW_AFTER_MS, shiftView, validDate } = require('../utils/attendanceTime');
 
 function fail(message, status = 400) { throw Object.assign(new Error(message), { status }); }
+
+function minutesQuery(ranges, employeeId) {
+  const args = [];
+  const columns = Object.entries(ranges).map(([name, range]) => {
+    if (!range) return `COALESCE(SUM(duration_minutes), 0) AS ${name}`;
+    args.push(range.end, range.start);
+    return `COALESCE(SUM(MAX(0, MIN(ended_at, ?) - started_at) / 60000
+      - MAX(0, MIN(ended_at, ?) - started_at) / 60000), 0) AS ${name}`;
+  });
+  if (employeeId) args.push(employeeId);
+  const window = Object.values(ranges);
+  const limited = window.every(Boolean);
+  if (limited) args.push(Math.max(...window.map(range => range.end)), Math.min(...window.map(range => range.start)));
+  return { sql: `SELECT employee_id, ${columns.join(', ')} FROM AttendanceShift WHERE ended_at IS NOT NULL
+    ${employeeId ? 'AND employee_id = ?' : ''} ${limited ? 'AND started_at < ? AND ended_at > ?' : ''}
+    GROUP BY employee_id`, args };
+}
 
 function createAttendanceService(client, clock = Date.now) {
   async function user(db, actor) {
@@ -84,12 +101,19 @@ function createAttendanceService(client, clock = Date.now) {
     });
   }
 
-  async function me(actor) {
+  async function me(actor, activeOnly = false) {
     const person = await user(client, actor), now = clock();
-    const rows = (await client.execute({ sql: 'SELECT * FROM AttendanceShift WHERE employee_id=? ORDER BY started_at DESC', args: [person.id] })).rows;
-    return { serverNow: new Date(now).toISOString(), active: rows.find(r => r.ended_at == null) ? shiftView(rows.find(r => r.ended_at == null), now) : null,
-      todayMinutes: totalMinutes(rows, bounds('today', now)), weekMinutes: totalMinutes(rows, bounds('week', now)), monthMinutes: totalMinutes(rows, bounds('month', now)),
-      recent: rows.slice(0, 20).map(r => shiftView(r, now)) };
+    const activeQuery = { sql: 'SELECT * FROM AttendanceShift WHERE employee_id=? AND ended_at IS NULL', args: [person.id] };
+    const serverNow = new Date(now).toISOString();
+    const activeView = result => result.rows.length ? shiftView(result.rows[0], now) : null;
+    if (activeOnly) return { serverNow, active: activeView(await client.execute(activeQuery)) };
+    const [active, recent, sums] = await client.batch([activeQuery,
+      { sql: 'SELECT * FROM AttendanceShift WHERE employee_id=? ORDER BY started_at DESC LIMIT 20', args: [person.id] },
+      minutesQuery({ todayMinutes: bounds('today', now), weekMinutes: bounds('week', now), monthMinutes: bounds('month', now) }, person.id),
+    ], 'read');
+    const minutes = sums.rows[0] || {};
+    return { serverNow, active: activeView(active), todayMinutes: minutes.todayMinutes ?? 0,
+      weekMinutes: minutes.weekMinutes ?? 0, monthMinutes: minutes.monthMinutes ?? 0, recent: recent.rows.map(r => shiftView(r, now)) };
   }
 
   async function admin(actor, filters = {}) {
@@ -97,21 +121,32 @@ function createAttendanceService(client, clock = Date.now) {
     if (person.role !== 'Admin') fail('Acceso restringido a administradores', 403);
     const now = clock(), range = bounds(filters.period || 'week', now, filters.from, filters.to);
     if (filters.status && !['all', 'active', 'finished', 'review'].includes(filters.status)) fail('Estado inválido');
-    const rows = (await client.execute('SELECT * FROM AttendanceShift ORDER BY started_at DESC')).rows;
-    const allViews = rows.map(row => shiftView(row, now));
-    const selected = rows.filter(row => !filters.employeeId || row.employee_id === filters.employeeId);
-    const shifts = allViews.filter(row => (!filters.employeeId || row.employeeId === filters.employeeId)
-      && (!filters.status || filters.status === 'all' || row.status === filters.status)
-      && (!range || Date.parse(row.startedAt) < range.end && (row.endedAt === null || Date.parse(row.endedAt) > range.start)));
-    const people = (await client.execute('SELECT id,name,email FROM "User" ORDER BY name')).rows;
-    const names = new Map(people.map(p => [p.id, p.name || p.email]));
-    for (const row of rows) if (!names.has(row.employee_id)) names.set(row.employee_id, row.employee_name);
+    const summary = filters.summary === '1';
+    const predicates = [], args = [];
+    if (filters.employeeId) { predicates.push('employee_id = ?'); args.push(filters.employeeId); }
+    if (range) { predicates.push('started_at < ? AND (ended_at IS NULL OR ended_at > ?)'); args.push(range.end, range.start); }
+    if (filters.status && filters.status !== 'all') {
+      predicates.push("CASE WHEN NOT reviewed AND COALESCE(ended_at, ?) - started_at > ? THEN 'review' WHEN ended_at IS NULL THEN 'active' ELSE 'finished' END = ?");
+      args.push(now, REVIEW_AFTER_MS, filters.status);
+    }
+    const shiftsQuery = { sql: `SELECT * FROM AttendanceShift ${predicates.length ? `WHERE ${predicates.join(' AND ')}` : ''} ORDER BY started_at DESC`, args };
+    const [people, former, sums, shifts] = await client.batch([
+      'SELECT id,name,email FROM "User" ORDER BY name',
+      `SELECT employee_id, employee_name, MAX(started_at) AS last_start FROM AttendanceShift
+        WHERE NOT EXISTS (SELECT 1 FROM "User" WHERE id = employee_id) GROUP BY employee_id ORDER BY last_start DESC`,
+      minutesQuery({ todayMinutes: bounds('today', now), weekMinutes: bounds('week', now), monthMinutes: bounds('month', now), periodMinutes: range }, filters.employeeId),
+      ...(summary ? [] : [shiftsQuery]),
+    ], 'read');
+    const names = new Map(people.rows.map(p => [p.id, p.name || p.email]));
+    for (const row of former.rows) names.set(row.employee_id, row.employee_name);
     const employees = [...names].map(([id, name]) => ({ id, name }));
+    const byEmployee = new Map(sums.rows.map(row => [row.employee_id, row]));
     const totals = employees.filter(p => !filters.employeeId || p.id === filters.employeeId).map(p => {
-      const employeeRows = selected.filter(r => r.employee_id === p.id);
-      return { ...p, todayMinutes: totalMinutes(employeeRows, bounds('today', now)), weekMinutes: totalMinutes(employeeRows, bounds('week', now)), monthMinutes: totalMinutes(employeeRows, bounds('month', now)), periodMinutes: totalMinutes(employeeRows, range) };
+      const row = byEmployee.get(p.id) || {};
+      return { ...p, todayMinutes: row.todayMinutes ?? 0, weekMinutes: row.weekMinutes ?? 0,
+        monthMinutes: row.monthMinutes ?? 0, periodMinutes: row.periodMinutes ?? 0 };
     });
-    return { serverNow: new Date(now).toISOString(), shifts, employees, totals, reviewAfterHours: 16 };
+    return { serverNow: new Date(now).toISOString(), shifts: shifts?.rows.map(row => shiftView(row, now)) ?? [], employees, totals, reviewAfterHours: 16 };
   }
 
   async function audit(actor, id) {

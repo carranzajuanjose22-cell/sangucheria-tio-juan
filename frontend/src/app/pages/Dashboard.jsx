@@ -6,6 +6,8 @@ import { usePosStore } from "../hooks/usePosStore.js";
 import { closeRegister } from "../utils/register.js";
 import { calculateExpectedCash } from "../utils/registerCash.js";
 import { RegisterCashSummary } from "../components/RegisterCashSummary.jsx";
+import { getMonthRange } from "../utils/dateRanges.js";
+import { pollVisible } from "../utils/polling.js";
 
 export function Dashboard() {
   const userName = (() => {
@@ -22,7 +24,8 @@ export function Dashboard() {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [modalState, setModalState] = useState("none");
   const [initialCashInput, setInitialCashInput] = useState("");
-  const [registers, setRegisters] = useState([]);
+  const [registerTotals, setRegisterTotals] = useState({ income: 0, expenses: 0 });
+  const [totalsError, setTotalsError] = useState("");
   const [services, setServices] = useState([]);
   const [selectedTicket, setSelectedTicket] = useState(null);
   const {
@@ -30,8 +33,12 @@ export function Dashboard() {
     pos_sales: sales,
     pos_expenses: expenses,
     pos_pending_orders: pendingOrders,
+    error: posLoadError,
     refresh: refreshPosStore,
   } = usePosStore();
+  const { start, end } = getMonthRange(currentTime);
+  const totalsEndpoint = `/store/register-totals?${new URLSearchParams({ start: start.toISOString(), end: end.toISOString() })}`;
+  const lastClosureId = registerState?.lastClosure?.registerId;
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -39,14 +46,18 @@ export function Dashboard() {
   }, []);
 
   useEffect(() => {
-    const loadRegisters = async () => {
-      const savedRegisters = await api.get("/store/pos_registers").catch(() => []);
-      setRegisters(savedRegisters || []);
-    };
-    loadRegisters();
-    const interval = setInterval(loadRegisters, 10000);
-    return () => clearInterval(interval);
-  }, []);
+    let mounted = true;
+    const stop = pollVisible(async () => {
+      try {
+        const result = await api.get(totalsEndpoint);
+        if (mounted) { setRegisterTotals(result); setTotalsError(""); }
+      } catch (error) {
+        if (mounted) setTotalsError(error.message);
+        return false;
+      }
+    }, 30000, { secondary: true });
+    return () => { mounted = false; stop(); };
+  }, [totalsEndpoint, lastClosureId]);
 
   useEffect(() => {
     api.get("/services")
@@ -72,8 +83,6 @@ export function Dashboard() {
     try {
       await closeRegister({ employee: userName, closedBy: userName });
       await refreshPosStore();
-      const savedRegisters = await api.get("/store/pos_registers").catch(() => []);
-      setRegisters(savedRegisters || []);
       setModalState("closeSuccess");
     } catch (err) {
       alert(err.message || "Error al cerrar la caja. Revisá tu conexión a internet.");
@@ -93,12 +102,8 @@ export function Dashboard() {
     : null;
   const lastClosure = !registerState?.isOpen ? registerState?.lastClosure : null;
   const cashSummary = liveCashSummary || lastClosure;
-  const currentMonthRegisters = registers.filter((r) => {
-    const d = new Date(r.date);
-    return d.getMonth() === currentTime.getMonth() && d.getFullYear() === currentTime.getFullYear();
-  });
-  const monthlyIncome = currentMonthRegisters.reduce((sum, r) => sum + (r.totalIncome || 0), 0) + totalSalesToday;
-  const monthlyVariableExpenses = currentMonthRegisters.reduce((sum, r) => sum + (r.totalExpenses || 0), 0) + totalExpensesToday;
+  const monthlyIncome = registerTotals.income + totalSalesToday;
+  const monthlyVariableExpenses = registerTotals.expenses + totalExpensesToday;
   const monthlyBalance = monthlyIncome - monthlyVariableExpenses;
   const fixedExpensesTotal = services.reduce((sum, s) => sum + (s.cost || 0), 0);
   const coveragePercent = fixedExpensesTotal > 0 ? Math.min((Math.max(monthlyBalance, 0) / fixedExpensesTotal) * 100, 100) : 0;
@@ -106,6 +111,8 @@ export function Dashboard() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      {posLoadError && <p role="alert" className="text-red-700">No se pudo actualizar el turno. {posLoadError}</p>}
+      {totalsError && <p role="alert" className="text-red-700">{totalsError}</p>}
       <div className="bg-gradient-to-r from-brand-1 to-brand-2 p-6 rounded-xl shadow-lg text-white">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>

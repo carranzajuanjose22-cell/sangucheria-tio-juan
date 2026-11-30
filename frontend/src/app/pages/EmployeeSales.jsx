@@ -1,21 +1,13 @@
-﻿import { useState, useEffect } from "react";
+﻿import { useState } from "react";
 import { Receipt, Clock, CreditCard, Printer, X } from "lucide-react";
 import { formatMoney } from "../utils/numbers.js";
-import { api } from "./api.js";
+import { usePosStore } from "../hooks/usePosStore.js";
+
+const SALES_KEYS = ["pos_sales"];
 
 export function EmployeeSales() {
-  const [sales, setSales] = useState([]);
+  const { pos_sales: sales, error } = usePosStore({ keys: SALES_KEYS });
   const [selectedSale, setSelectedSale] = useState(null);
-
-  useEffect(() => {
-    const loadSales = async () => {
-      const savedSales = await api.get("/store/pos_sales").catch(() => []);
-      setSales(savedSales || []);
-    };
-    loadSales();
-    const interval = setInterval(loadSales, 5000);
-    return () => clearInterval(interval);
-  }, []);
 
   const totalsByMethod = sales.reduce((acc, sale) => {
     if (sale.payments?.length > 0) {
@@ -63,6 +55,7 @@ export function EmployeeSales() {
         </div>
       </div>
 
+      {error && <p role="alert" className="text-red-700">{error}</p>}
       <div className="flex-1 bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden flex flex-col">
         <div className="overflow-y-auto flex-1 p-6">
           {sales.length === 0 ? (

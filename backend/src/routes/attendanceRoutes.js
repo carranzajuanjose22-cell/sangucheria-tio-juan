@@ -2,17 +2,15 @@
 
 const express = require('express');
 const { createAttendanceService } = require('../services/attendanceService');
-const { ensureAttendanceTables } = require('../models/attendanceSchema');
 
-function createAttendanceRouter(service, authenticate, ready = async () => {}) {
+function createAttendanceRouter(service, authenticate) {
   const router = express.Router();
   router.use(authenticate);
-  router.use(async (_req, _res, next) => { try { await ready(); next(); } catch (error) { next(error); } });
   const run = handler => async (req, res) => {
     try { res.json(await handler(req)); }
     catch (error) { res.status(error.status || 500).json({ error: error.status ? error.message : 'No se pudo completar la operación de jornada. Reintentá.' }); }
   };
-  router.get('/me', run(req => service.me(req.user)));
+  router.get('/me', run(req => service.me(req.user, req.query.view === 'active')));
   router.post('/start', run(req => service.start(req.user, req.body?.requestId)));
   router.post('/:id/finish', run(req => service.finish(req.user, req.params.id, req.body?.requestId)));
   router.get('/admin', run(req => service.admin(req.user, req.query)));
@@ -25,9 +23,7 @@ function createAttendanceRouter(service, authenticate, ready = async () => {}) {
 function createProductionRouter() {
   const { authMiddleware } = require('../middleware/auth');
   const { client } = require('../db');
-  let initialization;
-  const ready = () => initialization ||= ensureAttendanceTables(client).catch(error => { initialization = null; throw error; });
-  return createAttendanceRouter(createAttendanceService(client), authMiddleware, ready);
+  return createAttendanceRouter(createAttendanceService(client), authMiddleware);
 }
 
 module.exports = { createAttendanceRouter, createProductionRouter };

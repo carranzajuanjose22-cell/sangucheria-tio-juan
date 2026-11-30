@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { api } from "../../pages/api.js";
+import { pollVisible } from "../../utils/polling.js";
 
 const SubscriptionContext = createContext(undefined);
 const EMPTY_STATUS = { cutoffDay: null, paidThrough: null, paymentWarning: false, isWarningPhase: false, isExpired: false, daysRemaining: 0 };
@@ -48,16 +49,15 @@ export function SubscriptionProvider({ children }) {
       if (version === requestVersion.current && localStorage.getItem("pos_token") === token) {
         setSnapshot((previous) => ({ token, data: previous?.token === token ? previous.data : null, error: error.message }));
       }
+      return false;
     }
   }, [token]);
 
   useEffect(() => {
-    refreshSubscription();
-    const interval = setInterval(refreshSubscription, 30000);
+    const stop = token ? pollVisible(refreshSubscription, 30000) : () => {};
     const syncSession = () => {
       const next = readSession();
       setSession((previous) => previous.token === next.token && previous.role === next.role ? previous : next);
-      refreshSubscription();
     };
     const handleStorage = (event) => {
       if (!event.key || ["pos_token", "pos_user", "userRole"].includes(event.key)) syncSession();
@@ -73,12 +73,12 @@ export function SubscriptionProvider({ children }) {
     window.addEventListener("subscription:expired", handleExpired);
     return () => {
       requestVersion.current += 1;
-      clearInterval(interval);
+      stop();
       window.removeEventListener("storage", handleStorage);
       window.removeEventListener("focus", syncSession);
       window.removeEventListener("subscription:expired", handleExpired);
     };
-  }, [session, refreshSubscription]);
+  }, [session, token, refreshSubscription]);
 
   const updateSubscription = useCallback(async (method, endpoint, patch) => {
     if (saving.current) throw new Error("Esperá a que termine el cambio anterior.");

@@ -1,9 +1,31 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { DollarSign, Package, Users, CreditCard, Wallet, TrendingUp, TrendingDown, ArrowRight, ShoppingCart, X, Calendar, ChevronRight, History } from "lucide-react";
 import { nonNegative, isAllowedDecimalInput, formatMoney, formatMoneyDebit, formatInputNumber, parseInputNumber } from "../utils/numbers.js";
 import { api } from "./api.js";
 import { AttendanceSummary } from "../components/AttendanceSummary.jsx";
 import { isDateInRange } from "../utils/dateRanges.js";
+import { getPosSnapshot } from "../hooks/usePosStore.js";
+import { pollVisible } from "../utils/polling.js";
+
+const LIVE_KEYS = ["register_state", "pos_sales", "pos_expenses"];
+const HISTORY_KEYS = [...LIVE_KEYS, "pos_purchases"];
+const registerVersion = state => state?.lastClosure?.registerId ?? state?.openedAt ?? null;
+
+async function loadClosedRegisters(includeOlder, isMounted) {
+  const from = new Date();
+  from.setDate(from.getDate() - 90);
+  from.setHours(0, 0, 0, 0);
+  const query = new URLSearchParams(includeOlder ? {} : { from: from.toISOString() });
+  const registers = [];
+  let offset = 0;
+  while (offset !== null && isMounted()) {
+    query.set("offset", offset);
+    const result = await api.get(`/store/register-statistics?${query}`);
+    registers.push(...result.items);
+    offset = result.next;
+  }
+  return registers;
+}
 
 export function Statistics() {
   const [registers, setRegisters] = useState([]);
@@ -19,25 +41,64 @@ export function Statistics() {
   const [histPeriod, setHistPeriod] = useState("week");
   const [expandedPeriodKey, setExpandedPeriodKey] = useState(null);
 
-  const loadData = async () => {
-    const [savedRegs, savedPurchases, savedCatalog, savedSales, savedExpenses] = await Promise.all([
-      api.get("/store/pos_registers").catch(() => []),
-      api.get("/store/pos_purchases").catch(() => []),
-      api.get("/catalog/MIGA").catch(() => null),
-      api.get("/store/pos_sales").catch(() => []),
-      api.get("/store/pos_expenses").catch(() => []),
-    ]);
-    setRegisters(savedRegs || []);
-    setPurchases(savedPurchases || []);
-    setCatalog(savedCatalog);
-    setCurrentSales(savedSales || []);
-    setCurrentExpenses(savedExpenses || []);
-  };
+  const [historyReady, setHistoryReady] = useState(false);
+  const [includeOlder, setIncludeOlder] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const writingPurchase = useRef(false);
+  const purchaseVersion = useRef(0);
 
   useEffect(() => {
-    loadData();
-    const interval = setInterval(loadData, 10000);
-    return () => clearInterval(interval);
+    let mounted = true;
+    let lastHistory = 0;
+    let lastRegister;
+    let previous;
+    setHistoryReady(false);
+    const load = async () => {
+      const version = purchaseVersion.current;
+      try {
+        let history = Date.now() - lastHistory >= 60000;
+        let result = await getPosSnapshot(history ? HISTORY_KEYS : LIVE_KEYS);
+        let closedRegisters;
+        const currentRegister = registerVersion(result.register_state);
+        if (currentRegister !== lastRegister) {
+          closedRegisters = await loadClosedRegisters(includeOlder, () => mounted);
+          if (!mounted) return;
+          result = await getPosSnapshot(HISTORY_KEYS);
+          if (registerVersion(result.register_state) !== currentRegister) return;
+          history = true;
+        }
+        if (!mounted || version !== purchaseVersion.current || writingPurchase.current) return;
+        if (closedRegisters) {
+          lastRegister = currentRegister;
+          setRegisters(closedRegisters);
+          setHistoryReady(true);
+        }
+        if (history) {
+          lastHistory = Date.now();
+          setPurchases(result.pos_purchases || []);
+        }
+        if (result !== previous) {
+          previous = result;
+          setCurrentSales(result.pos_sales || []);
+          setCurrentExpenses(result.pos_expenses || []);
+        }
+        setLoadError("");
+      } catch (error) {
+        if (mounted) setLoadError(error.message);
+        return false;
+      }
+    };
+    const stop = pollVisible(load, 10000, { secondary: true });
+    return () => { mounted = false; stop(); };
+  }, [includeOlder]);
+
+  useEffect(() => {
+    let mounted = true;
+    const stopCatalog = pollVisible(async () => {
+      try { const data = await api.get("/catalog/MIGA"); if (mounted) setCatalog(data); }
+      catch (error) { if (error.status === 404 && mounted) setCatalog(null); else return false; }
+    }, 60000, { secondary: true });
+    return () => { mounted = false; stopCatalog(); };
   }, []);
 
   useEffect(() => {
@@ -131,15 +192,17 @@ export function Statistics() {
   const handleRegisterPurchase = async () => {
     const amount = nonNegative(parseInputNumber(purchaseAmount));
     if (!purchaseDesc.trim() || amount <= 0) { alert("Por favor ingresa una etiqueta y un monto válido"); return; }
+    if (!historyReady || writingPurchase.current) return;
+    writingPurchase.current = true;
+    purchaseVersion.current++;
     try {
       const newPurchase = { id: Math.random().toString(36).substr(2, 9), date: new Date().toISOString(), description: purchaseDesc.trim(), amount };
-      const updated = [...purchases, newPurchase];
-      await api.post("/store/pos_purchases", updated);
+      const { purchases: updated } = await api.post("/store/operations/append-purchase", { purchase: newPurchase });
       setPurchases(updated);
       setPurchaseDesc(""); setPurchaseAmount(""); setIsModalOpen(false);
     } catch (err) {
       alert("Error al registrar la compra. Revisa tu conexión.");
-    }
+    } finally { writingPurchase.current = false; }
   };
 
   const rangeButtons = [
@@ -216,11 +279,13 @@ export function Statistics() {
         </div>
         <div className="flex gap-2">
           {rangeButtons.map(({ id, label }) => (
-            <button key={id} onClick={() => setDateRange(id)} className={`px-4 py-2 rounded-lg font-medium transition-colors ${dateRange === id ? "bg-brand-1 text-white" : "bg-white text-gray-700 border border-gray-300 hover:bg-gray-50"}`}>{label}</button>
+            <button key={id} onClick={() => { if (id === "all") setIncludeOlder(true); setDateRange(id); }} className={`px-4 py-2 rounded-lg font-medium transition-colors ${dateRange === id ? "bg-brand-1 text-white" : "bg-white text-gray-700 border border-gray-300 hover:bg-gray-50"}`}>{label}</button>
           ))}
         </div>
       </div>
 
+      {loadError && <p role="alert" className="text-red-700">{loadError}</p>}
+      {!historyReady && !loadError && <p role="status" className="text-gray-500">Cargando cierres para las estadísticas…</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-6">
         {[
           { label: "Ingresos Totales", value: formatMoney(totalRevenue), icon: DollarSign, bg: "bg-green-100", color: "text-green-600" },
@@ -244,7 +309,7 @@ export function Statistics() {
         <div className="px-6 py-4 border-b border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-4">
           <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2"><Wallet className="w-5 h-5 text-gray-500" /> Balance General</h3>
           <div className="flex items-center gap-3">
-            <button onClick={() => setIsModalOpen(true)} className="flex items-center gap-2 px-4 py-1.5 bg-brand-1 text-white rounded-lg text-sm font-medium hover:bg-brand-1-dark">
+            <button onClick={() => setIsModalOpen(true)} disabled={!historyReady} className="flex items-center gap-2 px-4 py-1.5 bg-brand-1 text-white rounded-lg text-sm font-medium hover:bg-brand-1-dark disabled:opacity-50">
               <ShoppingCart size={16} /> Ingresar Compra
             </button>
           </div>
@@ -355,6 +420,7 @@ export function Statistics() {
             ))}
           </div>
         </div>
+        {!includeOlder && <button onClick={() => setIncludeOlder(true)} className="mx-6 my-3 text-sm font-medium text-brand-1 underline">Cargar cierres de más de 90 días</button>}
 
         <div className="divide-y divide-gray-100">
           {histGroupsList.length === 0 ? (

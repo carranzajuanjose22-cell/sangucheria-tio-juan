@@ -3,6 +3,7 @@ import { Clock, Pencil, History, X, RefreshCw } from 'lucide-react';
 import { api } from './api.js';
 import { AttendanceStatus } from '../components/AttendanceStatus.jsx';
 import { argentinaInput, formatAttendanceDate, formatMinutes, inputToUTC } from '../utils/attendance.js';
+import { pollVisible } from '../utils/polling.js';
 
 const fieldClass = 'w-full border border-gray-300 rounded-lg px-3 py-2 bg-white focus:ring-2 focus:ring-brand-1';
 
@@ -40,13 +41,13 @@ export function AttendanceAdmin() {
     try {
       const result = await api.get(`/attendance/admin?${new URLSearchParams(filters)}`);
       if (seq === sequence.current) { setData(result); setEmployees(result.employees); setError(''); }
-    } catch (err) { if (seq === sequence.current) setError(err.message); }
+    } catch (err) { if (seq === sequence.current) setError(err.message); return false; }
   }, [filters]);
 
   useEffect(() => {
     setData(null);
-    load(); const poll = setInterval(load, 15000);
-    return () => { clearInterval(poll); sequence.current++; };
+    const stop = pollVisible(load, 30000);
+    return () => { stop(); sequence.current++; };
   }, [load]);
 
   const updateFilter = (key, value) => setFilters(previous => ({ ...previous, [key]: value }));

@@ -1,19 +1,12 @@
+import { lazy, Suspense } from "react";
 import { createBrowserRouter, Navigate, Outlet, useLocation } from "react-router";
 import { AdminLayout } from "./components/AdminLayout.jsx";
 import { EmployeeLayout } from "./components/EmployeeLayout.jsx";
-import { Dashboard } from "./pages/Dashboard.jsx";
-import { Settings } from "./pages/Settings.jsx";
-import { Users } from "./pages/Users.jsx";
 import { Login } from "./pages/Login.jsx";
-import { EmployeePos } from "./pages/EmployeePos.jsx";
-import { EmployeeSales } from "./pages/EmployeeSales.jsx";
-import { Registers } from "./pages/Registers.jsx";
-import { Statistics } from "./pages/Statistics.jsx";
-import { EmployeeAttendance } from "./pages/EmployeeAttendance.jsx";
-import { AttendanceAdmin } from "./pages/AttendanceAdmin.jsx";
 import { SubscriptionOverlay } from "./modules/subscription/index.jsx";
-import { CreatorDashboard } from "./modules/subscription/index.jsx";
 import { useSubscription } from "./modules/subscription/index.jsx";
+
+const CreatorDashboard = lazy(async () => ({ default: (await import("./modules/subscription/CreatorDashboard.jsx")).CreatorDashboard }));
 
 function isTokenExpired(token) {
   try {
@@ -90,7 +83,9 @@ export const router = createBrowserRouter([
         path: "/creator",
         element: (
           <RequireCreator>
-            <CreatorDashboard />
+            <Suspense fallback={<p role="status">Cargando...</p>}>
+              <CreatorDashboard />
+            </Suspense>
           </RequireCreator>
         ),
       },
@@ -102,14 +97,14 @@ export const router = createBrowserRouter([
           </RequireAuth>
         ),
         children: [
-          { index: true, Component: Dashboard },
-          { path: "pos", Component: EmployeePos },
-          { path: "registers", Component: Registers },
-          { path: "statistics", Component: Statistics },
-          { path: "attendance", Component: AttendanceAdmin },
-          { path: "my-attendance", Component: EmployeeAttendance },
-          { path: "users", Component: Users },
-          { path: "settings", Component: Settings },
+          { index: true, lazy: async () => ({ Component: (await import("./pages/Dashboard.jsx")).Dashboard }) },
+          { path: "pos", lazy: async () => ({ Component: (await import("./pages/EmployeePos.jsx")).EmployeePos }) },
+          { path: "registers", lazy: async () => ({ Component: (await import("./pages/Registers.jsx")).Registers }) },
+          { path: "statistics", lazy: async () => ({ Component: (await import("./pages/Statistics.jsx")).Statistics }) },
+          { path: "attendance", lazy: async () => ({ Component: (await import("./pages/AttendanceAdmin.jsx")).AttendanceAdmin }) },
+          { path: "my-attendance", lazy: async () => ({ Component: (await import("./pages/EmployeeAttendance.jsx")).EmployeeAttendance }) },
+          { path: "users", lazy: async () => ({ Component: (await import("./pages/Users.jsx")).Users }) },
+          { path: "settings", lazy: async () => ({ Component: (await import("./pages/Settings.jsx")).Settings }) },
         ],
       },
       {
@@ -120,9 +115,9 @@ export const router = createBrowserRouter([
           </RequireAuth>
         ),
         children: [
-          { index: true, Component: EmployeePos },
-          { path: "sales", Component: EmployeeSales },
-          { path: "attendance", Component: EmployeeAttendance },
+          { index: true, lazy: async () => ({ Component: (await import("./pages/EmployeePos.jsx")).EmployeePos }) },
+          { path: "sales", lazy: async () => ({ Component: (await import("./pages/EmployeeSales.jsx")).EmployeeSales }) },
+          { path: "attendance", lazy: async () => ({ Component: (await import("./pages/EmployeeAttendance.jsx")).EmployeeAttendance }) },
         ],
       },
       {

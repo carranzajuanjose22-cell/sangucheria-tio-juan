@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router';
 import { api } from '../pages/api.js';
 import { formatAttendanceDate, pendingKey } from '../utils/attendance.js';
+import { pollVisible } from '../utils/polling.js';
+
+const ACTIVE_SHIFT = '/attendance/me?view=active';
 
 export function useEmployeeSession() {
   const location = useLocation(), navigate = useNavigate();
@@ -17,17 +20,17 @@ export function useEmployeeSession() {
   const refresh = useCallback(async () => {
     const request = ++sequence.current;
     try {
-      const result = await api.get('/attendance/me');
+      const result = await api.get(ACTIVE_SHIFT);
       if (request === sequence.current) { setAttendance(result); setError(''); }
-    } catch (err) { if (request === sequence.current) setError(err.message); }
+    } catch (err) { if (request === sequence.current) setError(err.message); return false; }
   }, []);
+  const attendancePageHandlesRefresh = location.pathname === '/employee/attendance' && Boolean(attendance) && !error;
   useEffect(() => {
-    refresh();
-    const timer = setInterval(refresh, 15000);
-    const visible = () => { if (document.visibilityState === 'visible') refresh(); };
-    document.addEventListener('visibilitychange', visible);
-    return () => { sequence.current++; clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [refresh, location.pathname]);
+    // The attendance page refreshes the parent state while it is mounted.
+    if (attendancePageHandlesRefresh) return;
+    const stop = pollVisible(refresh, 15000);
+    return () => { sequence.current++; stop(); };
+  }, [refresh, attendancePageHandlesRefresh]);
   useEffect(() => { if (logoutShift) dialogRef.current?.focus(); }, [logoutShift]);
   const clearSession = () => {
     localStorage.removeItem('pos_token'); localStorage.removeItem('pos_user'); localStorage.removeItem('userRole');
@@ -37,7 +40,7 @@ export function useEmployeeSession() {
     if (lock.current) return;
     lock.current = true; setLogoutBusy(true); setLogoutError('');
     try {
-      const result = await api.get('/attendance/me');
+      const result = await api.get(ACTIVE_SHIFT);
       attendanceChanged(result);
       if (result.active) setLogoutShift(result.active);
       else clearSession();
@@ -54,7 +57,7 @@ export function useEmployeeSession() {
       localStorage.setItem(pendingKey(), JSON.stringify(operation));
       await api.post(`/attendance/${operation.id}/finish`, { requestId: operation.requestId });
       localStorage.removeItem(pendingKey());
-      const result = await api.get('/attendance/me');
+      const result = await api.get(ACTIVE_SHIFT);
       attendanceChanged(result);
       if (result.active) {
         setLogoutShift(result.active);

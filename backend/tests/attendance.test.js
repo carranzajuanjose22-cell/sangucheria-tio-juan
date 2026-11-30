@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createClient } = require('@libsql/client');
+const { drizzle } = require('drizzle-orm/libsql');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -137,18 +138,30 @@ test('9. abrir/cerrar caja conserva finanzas y no altera jornadas ni calcula hor
   const f = await setup(t); const shift = await f.service.start(ana, randomUUID());
   const before = (await f.client.execute('SELECT * FROM AttendanceShift')).rows;
   const store = { register_state: { isOpen: true, openedBy: 'Ana', openedAt: '2026-11-08T10:00:00Z', initialCash: 100 }, pos_pending_orders: [], pos_sales: [{ id: 'sale', total: 50, paymentMethod: 'Efectivo' }], pos_expenses: [{ amount: 10 }], pos_registers: [...legacyRegisters] };
-  const db = { select: () => ({ from: () => ({ where: async key => store[key] === undefined ? [] : [{ value: JSON.stringify(store[key]) }] }) }), update: () => ({ set: ({ value }) => ({ where: async key => { store[key] = JSON.parse(value); } }) }), insert: () => ({ values: async ({ key, value }) => { store[key] = JSON.parse(value); } }) };
+  const db = drizzle(f.client);
+  await f.client.batch(Object.entries(store).map(([key, value]) => ({
+    sql: 'INSERT INTO cloud_store VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+    args: [key, JSON.stringify(value)],
+  })), 'write');
   const context = { module: { exports: {} }, crypto: { randomUUID }, require: name => {
-    if (name === '../db') return { db };
-    if (name === '../models/schema') return { cloud_store: { key: 'key' } };
-    if (name === 'drizzle-orm') return { eq: (_, key) => key };
-    throw Error(name);
+    if (name === '../db') return { db, client: f.client };
+    if (name === '../models/schema') return require('../src/models/schema');
+    return require(name);
   } };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/services/storeService.js'), 'utf8'), context);
   const cash = await context.module.exports.closeRegister({ employee: 'Ana', closedBy: 'Ana' });
   assert.equal(cash.expectedCash, 140); assert.equal(cash.totalIncome, 50); assert.equal(cash.shiftHours, undefined);
-  assert.equal(store.register_state.isOpen, false); assert.equal(store.pos_sales.length, 0); assert.deepEqual(store.pos_registers[1], legacyRegisters[0]);
+  assert.equal((await context.module.exports.getValue('register_state')).isOpen, false);
+  assert.equal((await context.module.exports.getValue('pos_sales')).length, 0);
+  assert.equal(JSON.stringify((await context.module.exports.getValue('pos_registers'))[1]), JSON.stringify(legacyRegisters[0]));
+  const closed = JSON.stringify(await context.module.exports.getValue('pos_registers'));
+  await assert.rejects(context.module.exports.closeRegister({ employee: 'Ana' }), { status: 400 });
+  assert.equal(JSON.stringify(await context.module.exports.getValue('pos_registers')), closed);
   await context.module.exports.setValue('register_state', { isOpen: true, openedBy: 'Bea', openedAt: new Date().toISOString(), initialCash: 0 });
+  const appended = await context.module.exports.appendToArray('pos_sales', { id: 'next-sale', total: 25 });
+  assert.equal(appended.duplicate, false);
+  assert.equal((await context.module.exports.appendToArray('pos_sales', { id: 'next-sale', total: 50 })).duplicate, true);
+  assert.equal((await context.module.exports.getValue('pos_sales'))[0].total, 25);
   assert.deepEqual((await f.client.execute('SELECT * FROM AttendanceShift')).rows, before);
   assert.equal((await f.service.me(ana)).active.id, shift.id);
 });
