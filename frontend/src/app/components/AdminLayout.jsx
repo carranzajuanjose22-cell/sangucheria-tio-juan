@@ -1,3 +1,4 @@
+import { BrandIdentity } from "./BrandIdentity.jsx";
 ﻿import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
 import { LayoutDashboard, Settings, Users, LogOut, Menu, X, Archive, BarChart3, ShoppingCart, Clock } from "lucide-react";
@@ -26,7 +27,7 @@ export function AdminLayout() {
   };
 
   return (
-    <div className="min-h-screen bg-background flex">
+    <div className="app-shell min-h-screen bg-background flex">
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-black/50 lg:hidden"
@@ -35,20 +36,20 @@ export function AdminLayout() {
       )}
 
       <div
-        className={`fixed inset-y-0 left-0 z-50 bg-white border-r border-gray-200 transform transition-all duration-300 ease-in-out flex flex-col group lg:fixed lg:h-screen lg:z-50 ${
+        className={`app-sidebar fixed inset-y-0 left-0 z-50 bg-white border-r border-gray-200 transform transition-all duration-300 ease-in-out flex flex-col group lg:fixed lg:h-screen lg:z-50 ${
           sidebarOpen ? "translate-x-0 w-64" : "-translate-x-full w-64"
         } lg:translate-x-0 lg:w-16 lg:hover:w-64 overflow-hidden`}
       >
         <div className="flex items-center justify-between h-16 px-4 border-b border-gray-200 whitespace-nowrap overflow-hidden">
           <div className="flex items-center">
-            <LayoutDashboard className="flex-shrink-0 w-6 h-6 text-brand-1 ml-1" />
+            <BrandIdentity compact />
             <span className="text-xl font-bold text-gray-900 ml-3 lg:opacity-0 group-hover:opacity-100 transition-opacity duration-300">
               AdminPanel
             </span>
           </div>
           <button
             onClick={() => setSidebarOpen(false)}
-            className="lg:hidden text-gray-500 hover:text-gray-700"
+            aria-label="Cerrar menú" className="lg:hidden text-gray-500 hover:text-gray-700"
           >
             <X size={20} />
           </button>
@@ -99,14 +100,14 @@ export function AdminLayout() {
         <header className="flex items-center h-16 px-4 bg-white border-b border-gray-200 lg:hidden">
           <button
             onClick={() => setSidebarOpen(true)}
-            className="text-gray-500 hover:text-gray-700 focus:outline-none"
+            aria-label="Abrir menú" className="text-gray-500 hover:text-gray-700 focus:outline-none"
           >
             <Menu size={24} />
           </button>
           <span className="ml-4 text-lg font-bold text-gray-900">AdminPanel</span>
         </header>
 
-        <main className="flex-1 overflow-auto bg-background p-6">
+        <main className="app-content flex-1 overflow-auto bg-background p-4 sm:p-6">
           <Outlet />
         </main>
       </div>

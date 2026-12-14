@@ -3,48 +3,52 @@
 :root {
   --font-size: 16px;
 
-  /* Paleta de marca */
-  --brand-1: #CA2851;
-  --brand-1-dark: #A82042;
-  --brand-2: #FF6766;
-  --brand-2-dark: #E85554;
-  --brand-3: #FFB173;
-  --brand-3-dark: #F09950;
-  --brand-4: #FFE3B3;
-  --brand-4-dark: #F5D08A;
-
-  /* Superficies oscuras (cuadro POS, etc.) */
-  --brand-surface: color-mix(in srgb, var(--brand-1) 22%, #1a0a10);
-  --brand-surface-alt: color-mix(in srgb, var(--brand-1) 32%, #1a0a10);
-  --brand-surface-border: color-mix(in srgb, var(--brand-1) 45%, #2a1218);
-
-  --background: #fffaf5;
-  --foreground: #2a1218;
-  --card: #ffffff;
-  --card-foreground: #2a1218;
-  --popover: #ffffff;
-  --popover-foreground: #2a1218;
-  --primary: var(--brand-1);
-  --primary-foreground: #ffffff;
-  --secondary: var(--brand-4);
-  --secondary-foreground: var(--brand-1);
-  --muted: color-mix(in srgb, var(--brand-4) 55%, white);
-  --muted-foreground: #7a4a52;
-  --accent: var(--brand-4);
-  --accent-foreground: var(--brand-1);
-  --destructive: var(--brand-1);
-  --destructive-foreground: #ffffff;
-  --border: color-mix(in srgb, var(--brand-1) 12%, #e8e8e8);
-  --input: transparent;
-  --input-background: color-mix(in srgb, var(--brand-4) 35%, white);
-  --switch-background: var(--brand-3);
+  /* Re Bueno: identidad y superficies centralizadas. */
+  --brand-black: #101010;
+  --brand-gold: #D4A34F;
+  --brand-cream: #F5EFE3;
+  --brand-white: #FFFFFF;
+  --brand-graphite: #292929;
+  --brand-1: var(--brand-black);
+  --brand-1-dark: var(--brand-graphite);
+  --brand-2: #876021;
+  --brand-2-dark: #6D4B16;
+  --brand-3: var(--brand-gold);
+  --brand-3-dark: #876021;
+  --brand-4: var(--brand-cream);
+  --brand-4-dark: #E9DCC3;
+  --brand-surface: var(--brand-black);
+  --brand-surface-alt: var(--brand-graphite);
+  --brand-surface-border: #4B4336;
+  --background: #F8F7F4;
+  --foreground: var(--brand-black);
+  --card: var(--brand-white);
+  --card-foreground: var(--brand-black);
+  --popover: var(--brand-white);
+  --popover-foreground: var(--brand-black);
+  --primary: var(--brand-black);
+  --primary-foreground: var(--brand-white);
+  --secondary: var(--brand-cream);
+  --secondary-foreground: var(--brand-black);
+  --muted: #F0EDE7;
+  --muted-foreground: #69645C;
+  --accent: var(--brand-cream);
+  --accent-foreground: #6D4B16;
+  --destructive: #B42318;
+  --destructive-foreground: var(--brand-white);
+  --border: #E4DFD6;
+  --input: var(--border);
+  --input-background: var(--brand-white);
+  --switch-background: #C4BBAA;
   --font-weight-medium: 500;
   --font-weight-normal: 400;
-  --ring: var(--brand-2);
+  --ring: var(--brand-gold);
   --radius: 0.625rem;
 }
 
 @theme inline {
+  /* Alias visual usado por los botones y barras existentes. */
+  --color-brand-40: var(--brand-1);
   --color-brand-1: var(--brand-1);
   --color-brand-1-dark: var(--brand-1-dark);
   --color-brand-2: var(--brand-2);

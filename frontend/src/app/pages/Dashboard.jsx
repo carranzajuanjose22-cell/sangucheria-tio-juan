@@ -106,7 +106,7 @@ export function Dashboard() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      <div className="bg-gradient-to-r from-brand-1 to-brand-2 p-6 rounded-xl shadow-lg text-white">
+      <div className="dashboard-welcome bg-brand-1 p-6 rounded-xl text-white">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <h1 className="text-2xl font-bold capitalize">{currentDate}</h1>

@@ -1,6 +1,6 @@
 ﻿import { useState } from "react";
 import { useNavigate } from "react-router";
-import { Lock, Mail, UserCircle2 } from "lucide-react";
+import { Lock, Mail } from "lucide-react";
 import { api } from "./api.js";
 import { useSubscription } from "../modules/subscription/index.jsx";
 
@@ -46,31 +46,37 @@ export function Login() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-brand-4 to-brand-3/40 flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-white rounded-2xl shadow-xl overflow-hidden">
-        <div className="bg-brand-1 p-8 text-center">
-          <div className="mx-auto w-16 h-16 bg-white/20 rounded-full flex items-center justify-center mb-4">
-            <UserCircle2 className="w-10 h-10 text-white" />
+    <div className="login-page">
+      <div className="login-card">
+        <div className="login-brand">
+          <span className="login-original-logo" role="img" aria-label="Re Bueno" />
+          <div className="login-brand-caption">
+            <span className="brand-eyebrow">SISTEMA DE GESTIÓN</span>
+            <p>Todo listo para un<br />buen día de trabajo.</p>
           </div>
-          <h2 className="text-2xl font-bold text-white mb-2">Bienvenido</h2>
-          <p className="text-brand-4 text-sm">Ingresa a tu cuenta para continuar</p>
+          <span className="login-brand-footer">RE BUENO · CADA DÍA</span>
         </div>
-
-        <div className="p-8">
+        <div className="login-form-panel">
+          <div className="mb-8">
+            <span className="brand-eyebrow">BIENVENIDO A RE BUENO</span>
+            <h2 className="text-3xl font-bold mt-3 mb-2">Bienvenido</h2>
+            <p className="text-gray-500 text-sm">Ingresa a tu cuenta para continuar</p>
+          </div>
           {error && (
-            <div className="mb-4 p-3 bg-brand-1/10 border border-brand-1/25 rounded-lg text-brand-1-dark text-sm">
+            <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-800 text-sm">
               {error}
             </div>
           )}
 
           <form onSubmit={handleLogin} className="space-y-6">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">Correo Electrónico</label>
+              <label htmlFor="login-email" className="block text-sm font-medium text-gray-700 mb-2">Correo Electrónico</label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                   <Mail className="h-5 w-5 text-gray-400" />
                 </div>
                 <input
+                  id="login-email"
                   type="email"
                   required
                   placeholder="ejemplo@correo.com"
@@ -82,12 +88,13 @@ export function Login() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">Contraseña</label>
+              <label htmlFor="login-password" className="block text-sm font-medium text-gray-700 mb-2">Contraseña</label>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                   <Lock className="h-5 w-5 text-gray-400" />
                 </div>
                 <input
+                  id="login-password"
                   type="password"
                   required
                   placeholder="••••••••"
