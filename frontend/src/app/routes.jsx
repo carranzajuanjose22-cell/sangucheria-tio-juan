@@ -5,6 +5,7 @@ import { Dashboard } from "./pages/Dashboard.jsx";
 import { Settings } from "./pages/Settings.jsx";
 import { Users } from "./pages/Users.jsx";
 import { Login } from "./pages/Login.jsx";
+import { MenuAdmin } from "./pages/MenuAdmin.jsx";
 import { EmployeePos } from "./pages/EmployeePos.jsx";
 import { EmployeeSales } from "./pages/EmployeeSales.jsx";
 import { Registers } from "./pages/Registers.jsx";
@@ -110,6 +111,7 @@ export const router = createBrowserRouter([
           { path: "my-attendance", Component: EmployeeAttendance },
           { path: "users", Component: Users },
           { path: "settings", Component: Settings },
+          { path: "menu", Component: MenuAdmin },
         ],
       },
       {

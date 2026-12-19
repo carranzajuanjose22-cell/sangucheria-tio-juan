@@ -23,6 +23,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(cors());
+app.use('/api/menu', require('./menu/runtime').createProductionRouter());
 app.use(express.json({ strict: false }));
 
 app.get('/api/ping', (_req, res) => {

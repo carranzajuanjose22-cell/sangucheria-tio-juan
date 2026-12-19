@@ -17,6 +17,7 @@ async function getByType(req, res) {
 async function upsert(req, res) {
   try {
     const entry = await catalogService.upsertCatalog(req.params.type, req.body);
+    await require('../menu/runtime').syncAfterCatalog();
     res.json({ success: true, catalog: entry });
   } catch (error) {
     res.status(400).json({ error: 'Error al guardar catálogo', details: error.message });
