@@ -17,7 +17,7 @@ export function AdminLayout() {
     { name: "Mi jornada", href: "/admin/my-attendance", icon: Clock },
     { name: "Usuarios", href: "/admin/users", icon: Users },
     { name: "Configuración", href: "/admin/settings", icon: Settings },
-    { name: "Carta pública", href: "/admin/menu", icon: Menu },
+    { name: "Carta digital", href: "/admin/menu", icon: Menu },
   ];
 
   const handleLogout = () => {

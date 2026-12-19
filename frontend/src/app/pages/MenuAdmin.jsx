@@ -1,76 +1,316 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
+import {createPortal} from 'react-dom';
+import {Copy, ExternalLink, Eye, ImagePlus, Package, QrCode, SlidersHorizontal} from 'lucide-react';
 import {api} from './api.js';
 import {MenuView} from '../../menu/MenuView.jsx';
-import '../../menu/menu.css';
 import {compressImage,qrFile} from '../../menu/adminMedia.js';
-import {canonical} from '../../menu/contract.js';
+import {canonical,mediaUrl} from '../../menu/contract.js';
+import {draftPreview,filterMenuProducts,publicationDisplay,publicCategory} from '../../menu/menuAdminState.js';
+import '../../menu/menu.css';
+import './menuAdmin.css';
 
-const button='px-4 py-2 rounded-lg border border-gray-200 bg-white text-sm font-medium disabled:opacity-50';
-const primary=button.replace('bg-white','bg-brand-1')+' text-white';
-const input='w-full border border-gray-200 rounded-lg px-3 py-2 bg-white mt-1';
-const labels={PUBLICATION_FAILED:'No se pudo enviar la carta. Tus cambios están guardados.',PUBLICATION_UNCERTAIN:'El envío no pudo confirmarse. Reintentá para reconciliarlo; si continúa, requiere revisión técnica.',PUBLICATION_LOCKED:'Hay otra publicación en curso o un bloqueo que requiere revisión.',PUBLICATION_CONFLICT:'El destino tiene una revisión incompatible. Requiere revisión técnica.'};
+const tabs=[['identity','Personalización',SlidersHorizontal],['products','Productos',Package],['share','Enlace y QR',QrCode]];
+const labels={
+  PUBLICATION_FAILED:'No se pudo enviar la carta. Tus cambios están guardados.',
+  PUBLICATION_UNCERTAIN:'El envío no pudo confirmarse. Reintentá para reconciliarlo. Si continúa, requiere revisión técnica.',
+  PUBLICATION_LOCKED:'Hay otra publicación en curso o un bloqueo que requiere revisión.',
+  PUBLICATION_CONFLICT:'El destino tiene una revisión incompatible. Requiere revisión técnica.',
+};
+const initialFilters={search:'',category:'',availability:'',visibility:''};
+const metadataFields=['description','image','visible','featured','display_order','availability','category'];
+const bulkActions=[['Mostrar',{visible:true}],['Ocultar',{visible:false}],['Marcar agotados',{availability:'soldout'}],['Marcar disponibles',{availability:'available'}]];
+const deferredChanges='Hay cambios de personalización sin guardar. Si cambiás de pestaña, se conservarán como borrador.';
+const money=new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS'});
+const button='ma-button',primary='ma-button ma-primary';
+
+function identityOf({published,...identity}){return identity;}
+
+function ImagePicker({label,reference,base,onPick,onRemove,disabled,cover=false}){
+  const id=useId();
+  const file=useRef(null);
+  return <div className="ma-image-picker" role="group" aria-labelledby={id}>
+    <div className={'ma-image-preview'+(cover?' ma-cover':'')}>
+      {reference?<img src={mediaUrl(reference,base)} alt={label+' actual'}/>:<span className="ma-brand-mark" aria-hidden="true"/>}
+    </div>
+    <div className="ma-image-controls">
+      <strong id={id}>{label}</strong>
+      <span>{reference?'Imagen seleccionada':cover?'Sin portada':'Logo original de Re Bueno'}</span>
+      <input hidden ref={file} type="file" aria-label={'Archivo de '+label.toLowerCase()} accept="image/jpeg,image/png,image/webp" disabled={disabled} onChange={e=>{
+        const selected=e.target.files?.[0];
+        e.target.value='';
+        if(selected)onPick(selected);
+      }}/>
+      <div className="ma-actions">
+        <button type="button" className={button} disabled={disabled} onClick={()=>file.current.click()}><ImagePlus aria-hidden="true" size={16}/>{reference?'Reemplazar':'Seleccionar'}<span className="ma-sr-only">{' '+label.toLowerCase()}</span></button>
+        {reference&&<button type="button" className={button} disabled={disabled} onClick={onRemove}>Quitar<span className="ma-sr-only">{' '+label.toLowerCase()}</span></button>}
+      </div>
+    </div>
+  </div>;
+}
+
+function ProductImage({product,base}){
+  const [failed,setFailed]=useState(false);
+  return <div className="ma-thumb" aria-hidden="true">
+    {product.image&&!failed?<img src={mediaUrl(product.image,base)} alt="" loading="lazy" decoding="async" onError={()=>setFailed(true)}/>:<span className="ma-brand-mark"/>}
+  </div>;
+}
+
 export function MenuAdmin(){
-  const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[search,setSearch]=useState(''),[filter,setFilter]=useState('all');
-  const [config,setConfig]=useState(null),[edit,setEdit]=useState(null),[selected,setSelected]=useState([]),[preview,setPreview]=useState(false),[qr,setQr]=useState('');
-  const [notice,setNotice]=useState('');
+  const [state,setState]=useState(null),[config,setConfig]=useState(null),[tab,setTab]=useState('identity');
+  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false);
+  const [filters,setFilters]=useState(initialFilters),[selected,setSelected]=useState([]),[edit,setEdit]=useState(null);
+  const [preview,setPreview]=useState(false),[qr,setQr]=useState(null),[qrVersion,setQrVersion]=useState(0),[qrError,setQrError]=useState('');
   const dialogRef=useRef(null);
+  const editInitial=useRef(null);
+  const inFlight=useRef(false);
+  const dirty=!!state&&canonical(identityOf(state.config))!==canonical(config);
+  const editDirty=!!edit&&canonical(edit)!==editInitial.current;
+  const url=state?.publicUrl;
+  const productCount=state?.products.length??0;
+
+  function closeEdit(){
+    if(inFlight.current)return;
+    if(!editDirty||window.confirm('¿Descartar los cambios sin guardar de este producto?')){
+      setError('');
+      setEdit(null);
+    }
+  }
+
+  useEffect(()=>{
+    if(!dirty&&!editDirty)return;
+    const warn=e=>{e.preventDefault();e.returnValue='';};
+    window.addEventListener('beforeunload',warn);
+    return ()=>window.removeEventListener('beforeunload',warn);
+  },[dirty,editDirty]);
+
   useEffect(()=>{
     if(!edit&&!preview)return;
     const dialog=dialogRef.current,previous=document.activeElement;
     if(!dialog)return;
-    const controls=()=>[...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]')];
-    (controls()[0]||dialog).focus();
-    const keydown=event=>{
-      if(event.key==='Escape'&&!dialog.querySelector('fieldset:disabled')){setEdit(null);setPreview(false);}
-      if(event.key==='Tab'){const nodes=controls(),first=nodes[0],last=nodes.at(-1);if(!first){event.preventDefault();return;}if(event.shiftKey&&(document.activeElement===first||document.activeElement===dialog)){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}}
-    };
-    dialog.addEventListener('keydown',keydown);return()=>{dialog.removeEventListener('keydown',keydown);previous?.focus();};
+    const controls=()=>[...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled):not([hidden]),select:not(:disabled),textarea:not(:disabled),a[href]')];
+    dialog.focus();
+    function containFocus(e){
+      if(e.key!=='Tab')return;
+      const nodes=controls(),first=nodes[0],last=nodes.at(-1);
+      if(!first){e.preventDefault();return;}
+      if(e.shiftKey&&(document.activeElement===first||document.activeElement===dialog)){e.preventDefault();last.focus();}
+      else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+    }
+    dialog.addEventListener('keydown',containFocus);
+    return ()=>{dialog.removeEventListener('keydown',containFocus);previous?.focus();};
   },[!!edit,preview]);
-  function accept(data){setState(data);const {published,...identity}=data.config;setConfig(identity);setSelected([]);}
-  async function load(){setError('');try{accept(await api.get('/menu'));}catch(e){setError(e.message);}}
+
+  async function load(){
+    setError('');
+    try{const data=await api.get('/menu');setState(data);setConfig(identityOf(data.config));}
+    catch(e){setError(e.message);}
+  }
+
   useEffect(()=>{load();},[]);
-  useEffect(()=>{let active=true;setQr('');if(state?.publicUrl)qrFile(state.publicUrl,'png').then(url=>{if(active)setQr(url);}).catch(()=>{});return()=>{active=false;};},[state?.publicUrl]);
-  async function act(method,path,data){if(busy)return;if(path!=='/config'&&state&&config){const {published,...saved}=state.config;if(canonical(saved)!==canonical(config)){setError('Guardá primero los cambios de identidad para no perderlos.');return false;}}setBusy(true);setError('');setNotice('');try{const next=await api[method]('/menu'+path,data);accept(next);setNotice(next.pending?'Cambios guardados. Publicación pendiente.':'Cambios guardados y publicación confirmada.');return true;}catch(e){setError(e.message);return false;}finally{setBusy(false);}}
-  async function upload(event,kind,update){const file=event.target.files?.[0];if(!file)return;event.target.value='';setBusy(true);setError('');try{const base64=await compressImage(file);const result=await api.post('/menu/images',{kind,base64});update(result.image);setNotice('Imagen preparada. Guardá los cambios para asociarla.');}catch(e){setError(e.message);}finally{setBusy(false);}}
-  function download(content,filename,type){const url=content.startsWith('data:')?content:URL.createObjectURL(new Blob([content],{type}));const link=document.createElement('a');link.href=url;link.download=filename;link.click();if(!content.startsWith('data:'))setTimeout(()=>URL.revokeObjectURL(url),1000);}
-  async function downloadQr(format){try{download(await qrFile(state.publicUrl,format),`re-bueno-carta.${format}`,format==='svg'?'image/svg+xml':'image/png');}catch(e){setError(e.message);}}
-  if(!state)return <section className="max-w-6xl mx-auto bg-white border rounded-xl p-6"><h1 className="text-2xl font-bold">Carta pública</h1>{error?<><p role="alert" className="my-4 text-red-800">{error}</p><p className="text-sm text-gray-500 mb-4">El operador debe habilitar la carta y completar la configuración de almacenamiento y migración.</p><button className={button} onClick={load}>Reintentar</button></>:<p role="status" className="mt-4">Cargando carta…</p>}</section>;
-  const products=state.products.filter(p=>`${p.name} ${p.category||p.sourceCategory}`.toLowerCase().includes(search.toLowerCase())&&(filter==='all'||filter==='visible'&&p.visible||filter==='hidden'&&!p.visible||filter==='soldout'&&p.availability==='soldout'||filter==='promos'&&p.promotion));
-  return <div className="max-w-6xl mx-auto space-y-6">
-    <header className="flex flex-wrap justify-between items-center gap-4"><div><h1 className="text-2xl font-bold">Carta pública</h1><p className="text-gray-500 text-sm mt-1">Tu catálogo actual, preparado para compartir.</p></div><button className={button} onClick={()=>setPreview(true)}>Vista previa</button></header>
-    {error&&<p role="alert" className="p-4 rounded-xl bg-red-50 text-red-800">{error}</p>}{notice&&<p role="status" className="p-4 rounded-xl bg-brand-4">{notice}</p>}
-    <section className="bg-white border rounded-xl p-5 space-y-4">
-      <div className="flex flex-wrap justify-between gap-4"><div><h2 className="font-bold">{state.pending?'Cambios pendientes':state.config.published?'Publicada y actualizada':'Despublicada'}</h2><p className="text-sm text-gray-500">Revisión guardada: {state.revision} · Confirmada: {state.publishedRevision}</p>{state.lastSuccess&&<p className="text-xs text-gray-500 mt-1">Última confirmación: {new Date(state.lastSuccess).toLocaleString('es-AR')}</p>}</div><div className="flex gap-2 flex-wrap"><button disabled={busy} className={primary} onClick={()=>act('post','/publish',{published:true,revision:state.revision})}>Publicar</button><button disabled={busy} className={button} onClick={()=>act('post','/publish',{published:false,revision:state.revision})}>Despublicar</button><button disabled={busy} className={button} onClick={()=>act('post','/retry',{})}>Reintentar envío</button></div></div>
-      {state.lastError&&<p role="alert" className="text-sm text-red-800">{labels[state.lastError]||'La publicación necesita revisión.'}</p>}
-      <p className="text-xs text-gray-500">Despublicar oculta la carta vigente. Las fotos, versiones anteriores y copias en caché pueden seguir accesibles. No subas información confidencial.</p>
+
+  useEffect(()=>{
+    let current=true;
+    setQr(null);
+    setQrError('');
+    if(url)Promise.all([qrFile(url,'png'),qrFile(url,'svg')]).then(([png,svg])=>{
+      if(current)setQr({png,svg:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg)});
+    }).catch(()=>{if(current)setQrError('No se pudo generar el QR. Intentá regenerarlo.');});
+    return ()=>{current=false;};
+  },[url,qrVersion]);
+
+  async function perform(work){
+    if(inFlight.current)return false;
+    inFlight.current=true;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try{await work();return true;}
+    catch(e){setError(e.message);return false;}
+    finally{inFlight.current=false;setBusy(false);}
+  }
+
+  function act(method,path,payload,success){
+    return perform(async()=>{
+      const next=await api[method]('/menu'+path,payload);
+      setState(next);
+      if(path==='/config'||!dirty)setConfig(identityOf(next.config));
+      setSelected([]);
+      if(next.lastError)setError(labels[next.lastError]||'La publicación necesita revisión.');
+      else setNotice(next.pending?'Cambios guardados. La sincronización está pendiente.':success);
+    });
+  }
+
+  function upload(file,kind,apply){
+    return perform(async()=>{
+      const base64=await compressImage(file);
+      const result=await api.post('/menu/images',{kind,base64});
+      apply(result.image);
+      setNotice('Imagen lista. Guardá los cambios para aplicarla.');
+    });
+  }
+
+  function chooseTab(next,focus=false){
+    if(next===tab||inFlight.current)return;
+    if(dirty&&!window.confirm(deferredChanges))return;
+    setTab(next);
+    if(focus)document.getElementById('ma-tab-'+next)?.focus();
+  }
+
+  function tabKeys(e,index){
+    const target={ArrowLeft:(index+2)%3,ArrowRight:(index+1)%3,Home:0,End:2}[e.key];
+    if(target===undefined)return;
+    e.preventDefault();
+    chooseTab(tabs[target][0],true);
+  }
+
+  function changeFilter(key,value){setFilters(previous=>({...previous,[key]:value}));}
+  function changeIdentity(key,value){setConfig(previous=>({...previous,[key]:value}));}
+  function changeEdit(key,value){setEdit(previous=>({...previous,[key]:value}));}
+
+  function editProduct(product){
+    const draft={...product,_revision:state.revision};
+    editInitial.current=canonical(draft);
+    setEdit(draft);
+    setError('');
+  }
+
+  async function saveProduct(event){
+    event.preventDefault();
+    const commercial={price:Number(edit.price)};
+    if(!edit.id.startsWith('miga:'))commercial.name=edit.name;
+    const metadata=Object.fromEntries(metadataFields.map(key=>[key,edit[key]]));
+    if(await act('put','/products/'+encodeURIComponent(edit.id),{commercial,metadata,revision:edit._revision},'Producto guardado.'))setEdit(null);
+  }
+
+  function setPublished(published){
+    if(!published&&!window.confirm('¿Pausar la carta pública? Los clientes dejarán de ver el catálogo cuando se confirme el cambio.'))return;
+    return act('post','/publish',{published,revision:state.revision},published?'Carta publicada.':'Carta pausada.');
+  }
+
+  async function copyLink(){
+    setError('');
+    try{await navigator.clipboard.writeText(url);setNotice('Enlace copiado.');}
+    catch{setError('No se pudo copiar automáticamente. Seleccioná y copiá la URL que aparece en pantalla.');}
+  }
+
+  if(!state)return <div className="ma-shell"><section className="ma-card">
+    <h1>Carta digital</h1>
+    {error?<><p className="ma-error" role="alert">{error}</p><button className={button} onClick={load}>Reintentar</button></>:<p role="status">Cargando carta…</p>}
+  </section></div>;
+
+  const publication=publicationDisplay(state);
+  const categories=[...new Set(state.products.map(publicCategory))].filter(Boolean).sort((a,b)=>a.localeCompare(b,'es'));
+  const products=filterMenuProducts(state.products,filters);
+  const previewCatalog=dirty?draftPreview(state.preview,config):state.preview;
+
+  return <div className="ma-shell">
+    <header className="ma-header">
+      <div><h1>Carta digital</h1><div className="ma-header-status"><span className="ma-state">{publication.label}</span>{state.pending&&<span>Cambios por sincronizar</span>}</div></div>
+      <button className={button} disabled={busy} onClick={()=>setPreview(true)}><Eye size={17} aria-hidden="true"/>Vista previa</button>
+    </header>
+
+    <div className="ma-tabs" role="tablist" aria-label="Secciones de Carta digital">
+      {tabs.map(([key,label,Icon],index)=><button key={key} type="button" role="tab" aria-selected={tab===key} id={'ma-tab-'+key} aria-controls={'ma-panel-'+key} tabIndex={tab===key?0:-1} onClick={()=>chooseTab(key)} onKeyDown={e=>tabKeys(e,index)}><Icon size={17} aria-hidden="true"/>{label}</button>)}
+    </div>
+
+    {error&&!edit&&<p className="ma-error" role="alert">{error}</p>}
+    {notice&&!edit&&<p className="ma-notice" role="status">{notice}</p>}
+    {busy&&<p className="ma-sr-only" role="status">Procesando cambios…</p>}
+
+    <section className="ma-card" hidden={tab!=='identity'} id="ma-panel-identity" role="tabpanel" aria-labelledby="ma-tab-identity">
+      <h2>Identidad de la carta</h2>
+      <form onSubmit={e=>{e.preventDefault();act('put','/config',{config,revision:state.revision},'Personalización guardada.');}}>
+        <fieldset disabled={busy} className="ma-fields">
+          <div className="ma-form-grid">
+            <label>Nombre comercial<input required maxLength={200} value={config.name} onChange={e=>changeIdentity('name',e.target.value)}/></label>
+            <label>Mensaje de bienvenida<input maxLength={1000} value={config.welcome} onChange={e=>changeIdentity('welcome',e.target.value)}/></label>
+            <label className="ma-span">Descripción<textarea rows={3} maxLength={2000} value={config.description} onChange={e=>changeIdentity('description',e.target.value)}/></label>
+          </div>
+          <div className="ma-color-row">
+            <label>Color institucional<span><input type="color" value={config.primaryColor} onChange={e=>changeIdentity('primaryColor',e.target.value)}/><output>{config.primaryColor.toUpperCase()}</output></span></label>
+            <label>Color de fondo<span><input type="color" value={config.backgroundColor} onChange={e=>changeIdentity('backgroundColor',e.target.value)}/><output>{config.backgroundColor.toUpperCase()}</output></span></label>
+          </div>
+          <div className="ma-image-grid">
+            {[['logo','Logo','branding'],['cover','Imagen de portada','covers']].map(([key,label,kind])=><ImagePicker key={key} label={label} reference={config[key]} base={state.mediaBase} disabled={busy} cover={key==='cover'} onPick={file=>upload(file,kind,image=>changeIdentity(key,image))} onRemove={()=>changeIdentity(key,null)}/>)}
+          </div>
+          <div className="ma-form-footer"><button type="submit" className={primary} disabled={!dirty}>{busy?'Guardando…':'Guardar personalización'}</button>{dirty&&<button type="button" className={button} onClick={()=>setConfig(identityOf(state.config))}>Descartar borrador</button>}</div>
+        </fieldset>
+      </form>
     </section>
-    <section className="bg-white border rounded-xl p-5"><h2 className="font-bold mb-4">Identidad de la carta</h2><form onSubmit={e=>{e.preventDefault();act('put','/config',{config,revision:state.revision});}}>
-      <fieldset disabled={busy} className="grid sm:grid-cols-2 gap-4">
-        <label className="text-sm">Nombre<input className={input} required maxLength={200} value={config.name} onChange={e=>setConfig({...config,name:e.target.value})}/></label>
-        <label className="text-sm">Bienvenida<input className={input} maxLength={1000} value={config.welcome} onChange={e=>setConfig({...config,welcome:e.target.value})}/></label>
-        <label className="text-sm sm:col-span-2">Descripción<textarea className={input} maxLength={2000} value={config.description} onChange={e=>setConfig({...config,description:e.target.value})}/></label>
-        <label className="text-sm">Color de marca<input className="block mt-2 h-10" type="color" value={config.primaryColor} onChange={e=>setConfig({...config,primaryColor:e.target.value})}/></label>
-        <label className="text-sm">Color de fondo<input className="block mt-2 h-10" type="color" value={config.backgroundColor} onChange={e=>setConfig({...config,backgroundColor:e.target.value})}/></label>
-        {['logo','cover'].map(key=><div key={key} className="text-sm"><label>{key==='logo'?'Logo':'Portada'}<input className="block mt-2 max-w-full" type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>upload(e,key==='logo'?'branding':'covers',image=>setConfig(c=>({...c,[key]:image})))}/></label>{config[key]&&<><img className="w-20 h-20 object-contain my-2 border rounded-lg" alt={key==='logo'?'Logo':'Portada'} src={`${state.mediaBase}/${config[key].slice(7)}`}/><button type="button" className={button} onClick={()=>setConfig({...config,[key]:null})}>Quitar imagen</button></>}</div>)}
-        <div className="sm:col-span-2"><button type="submit" className={primary}>Guardar identidad</button></div>
-      </fieldset></form></section>
-    <section className="bg-white border rounded-xl overflow-hidden"><div className="p-5 flex flex-wrap gap-3 items-end"><label className="text-sm flex-1 min-w-48">Buscar producto<input type="search" className={input} value={search} onChange={e=>setSearch(e.target.value)} placeholder="Nombre o categoría"/></label><label className="text-sm">Filtrar<select className={input} value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">Todos</option><option value="visible">Visibles</option><option value="hidden">Ocultos</option><option value="soldout">Agotados</option><option value="promos">Promociones</option></select></label></div>
-      {selected.length>0&&<div className="px-5 pb-4 flex gap-2 flex-wrap items-center"><span className="text-sm">{selected.length} seleccionados</span>{[{label:'Mostrar',metadata:{visible:true}},{label:'Ocultar',metadata:{visible:false}},{label:'Marcar agotados',metadata:{availability:'soldout'}},{label:'Marcar disponibles',metadata:{availability:'available'}}].map(action=><button key={action.label} className={button} disabled={busy} onClick={()=>act('put','/products',{ids:selected,metadata:action.metadata,revision:state.revision})}>{action.label}</button>)}</div>}
-      <div className="overflow-x-auto"><table className="min-w-full text-sm text-left"><thead className="bg-gray-50"><tr><th className="p-3">Selección</th><th className="p-3">Producto</th><th className="p-3">Categoría</th><th className="p-3">Precio</th><th className="p-3">Estado</th><th className="p-3">Acción</th></tr></thead><tbody>{products.map(p=><tr key={p.id} className="border-t"><td className="p-3"><input type="checkbox" aria-label={`Seleccionar ${p.name}`} checked={selected.includes(p.id)} onChange={e=>setSelected(old=>e.target.checked?[...old,p.id]:old.filter(id=>id!==p.id))}/></td><td className="p-3 font-medium">{p.name}{p.featured&&<span className="block text-xs text-brand-3-dark">Destacado</span>}</td><td className="p-3">{p.category||p.sourceCategory}</td><td className="p-3 whitespace-nowrap">${p.price.toLocaleString('es-AR')}</td><td className="p-3">{!p.visible?'Oculto':p.availability==='soldout'?'Agotado':'Disponible'}</td><td className="p-3"><button className={button} disabled={busy} onClick={()=>setEdit({...p,_revision:state.revision})}>Editar</button></td></tr>)}</tbody></table>{products.length===0&&<p className="p-6 text-gray-500">No hay productos. Cargá tu catálogo desde Configuración o modificá los filtros.</p>}</div>
+
+    <section className="ma-card" hidden={tab!=='products'} id="ma-panel-products" role="tabpanel" aria-labelledby="ma-tab-products">
+      <div className="ma-section-title"><h2>Productos de la carta</h2><span className="ma-pill">{products.length} de {productCount} productos</span></div>
+      <div className="ma-filters">
+        <label>Buscar por nombre<input type="search" value={filters.search} onChange={e=>changeFilter('search',e.target.value)} placeholder="Nombre del producto"/></label>
+        <label>Categoría<select value={filters.category} onChange={e=>changeFilter('category',e.target.value)}><option value="">Todas</option>{categories.map(category=><option key={category}>{category}</option>)}</select></label>
+        <label>Disponibilidad<select value={filters.availability} onChange={e=>changeFilter('availability',e.target.value)}><option value="">Todas</option><option value="available">Disponibles</option><option value="soldout">Agotados</option></select></label>
+        <label>Visibilidad<select value={filters.visibility} onChange={e=>changeFilter('visibility',e.target.value)}><option value="">Todas</option><option value="visible">Visibles</option><option value="hidden">Ocultos</option></select></label>
+      </div>
+      {selected.length>0&&<div className="ma-actions ma-bulk"><span>{selected.length} seleccionados</span>{bulkActions.map(([label,metadata])=><button key={label} className={button} disabled={busy} onClick={()=>act('put','/products',{ids:selected,metadata,revision:state.revision},'Productos actualizados.')}>{label}</button>)}<button className={button} disabled={busy} onClick={()=>setSelected([])}>Limpiar selección</button></div>}
+      <div className="ma-products">
+        {products.map(product=><article className="ma-product" key={product.id}>
+          <input type="checkbox" aria-label={'Seleccionar '+product.name} checked={selected.includes(product.id)} onChange={e=>setSelected(current=>e.target.checked?[...current,product.id]:current.filter(id=>id!==product.id))}/>
+          <ProductImage key={product.image} product={product} base={state.mediaBase}/>
+          <div className="ma-product-title"><strong>{product.name}</strong><span>{publicCategory(product)}</span>{product.promotion&&<span className="ma-promo">Promoción</span>}{product.featured&&<span className="ma-promo">Destacado</span>}</div>
+          <strong className="ma-price">{money.format(product.price)}</strong>
+          <div className="ma-product-tags"><span className={'ma-pill'+(product.visible?'':' ma-muted')}>{product.visible?'Visible':'Oculto'}</span><span className={'ma-pill'+(product.availability==='soldout'?' ma-muted':'')}>{product.availability==='soldout'?'Agotado':'Disponible'}</span></div>
+          <button className={button} disabled={busy} aria-label={'Editar '+product.name} onClick={()=>editProduct(product)}>Editar</button>
+        </article>)}
+        {!products.length&&<p>{productCount?'No hay productos que coincidan con los filtros.':'Todavía no hay productos en el catálogo comercial.'}</p>}
+      </div>
     </section>
-    <section className="bg-white border rounded-xl p-5"><h2 className="font-bold">Enlace y QR permanente</h2>{state.publicUrl?<div className="flex flex-wrap items-center gap-5 mt-4"><img src={qr||undefined} alt="QR de la carta pública" width={160} height={160}/><div className="min-w-0"><a className="text-sm underline break-all" href={state.publicUrl} target="_blank" rel="noreferrer">{state.publicUrl}</a><div className="flex gap-2 mt-4"><button className={button} onClick={()=>downloadQr('png')}>Descargar PNG</button><button className={button} onClick={()=>downloadQr('svg')}>Descargar SVG</button></div></div></div>:<p className="text-sm text-gray-500 mt-3">Configurá MENU_PUBLIC_URL con la dirección HTTPS definitiva para habilitar el QR.</p>}</section>
-    {edit&&<div className="fixed inset-0 z-[100] bg-black/50 overflow-y-auto p-4 flex items-start justify-center"><section ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="menu-edit-title" className="bg-white rounded-xl p-6 max-w-lg w-full my-8"><h2 id="menu-edit-title" className="text-xl font-bold mb-4">Editar producto</h2><form onSubmit={async e=>{e.preventDefault();const commercial={price:Number(edit.price)};if(!edit.id.startsWith('miga'))commercial.name=edit.name;const metadata=Object.fromEntries(['description','image','visible','featured','display_order','availability','category'].map(k=>[k,edit[k]]));if(await act('put',`/products/${encodeURIComponent(edit.id)}`,{commercial,metadata,revision:edit._revision}))setEdit(null);}}>
-      {error&&<p role="alert" className="text-red-800 mb-4">{error}</p>}
-      <fieldset disabled={busy} className="space-y-4"><label className="block text-sm">Nombre<input className={input} required maxLength={500} disabled={edit.id.startsWith('miga')} value={edit.name} onChange={e=>setEdit({...edit,name:e.target.value})}/>{edit.id.startsWith('miga')&&<span className="text-xs text-gray-500">El nombre compuesto se edita en el constructor de miga.</span>}</label>
-        <label className="block text-sm">Precio de venta<input className={input} type="number" min="0" max="10000000000" step="0.01" required value={edit.price} onChange={e=>setEdit({...edit,price:e.target.value})}/></label>
-        <label className="block text-sm">Categoría pública<input className={input} maxLength={500} placeholder={edit.sourceCategory} value={edit.category} onChange={e=>setEdit({...edit,category:e.target.value})}/></label>
-        <label className="block text-sm">Descripción<textarea className={input} maxLength={2000} value={edit.description} onChange={e=>setEdit({...edit,description:e.target.value})}/></label>
-        <div className="flex gap-6"><label className="text-sm"><input type="checkbox" checked={edit.visible} onChange={e=>setEdit({...edit,visible:e.target.checked})}/> Visible</label><label className="text-sm"><input type="checkbox" checked={edit.featured} onChange={e=>setEdit({...edit,featured:e.target.checked})}/> Destacado</label></div>
-        <label className="block text-sm">Orden<input className={input} type="number" min="-100000" max="100000" value={edit.display_order} onChange={e=>setEdit({...edit,display_order:Number(e.target.value)})}/></label>
-        <label className="block text-sm">Disponibilidad<select className={input} value={edit.availability} onChange={e=>setEdit({...edit,availability:e.target.value})}><option value="available">Disponible</option><option value="soldout">Agotado</option></select><span className="text-xs text-gray-500">Manual: el sistema actual no tiene control de stock.</span></label>
-        <label className="block text-sm">Foto<input className="block mt-2 max-w-full" type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>upload(e,'products',image=>setEdit(old=>({...old,image})))}/></label>{edit.image&&<><img className="w-24 h-24 object-cover rounded-lg" src={`${state.mediaBase}/${edit.image.slice(7)}`} alt={edit.name}/><button type="button" className={button} onClick={()=>setEdit({...edit,image:null})}>Quitar foto</button></>}
-        <div className="flex gap-3"><button type="button" className={button} onClick={()=>setEdit(null)}>Cancelar</button><button type="submit" className={primary}>Guardar producto</button></div>
-      </fieldset></form></section></div>}
-    {preview&&<div className="fixed inset-0 z-[100] bg-white overflow-auto" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Vista previa de carta"><div className="sticky top-0 z-10 bg-white border-b p-3 flex justify-between items-center"><span className="text-sm">Vista previa · Cambios guardados</span><button className={button} onClick={()=>setPreview(false)}>Cerrar vista previa</button></div><MenuView catalog={state.preview} mediaBase={state.mediaBase}/></div>}
+
+    <section className="ma-share" hidden={tab!=='share'} id="ma-panel-share" role="tabpanel" aria-labelledby="ma-tab-share">
+      <div className="ma-card">
+        <h2>Publicación</h2>
+        <p><strong>{publication.label}</strong>{state.pending?' · Cambios pendientes de sincronización':''}</p>
+        <p className="ma-secondary">Última actualización confirmada: {state.lastSuccess?new Date(state.lastSuccess).toLocaleString('es-AR'):'todavía sin confirmar'}</p>
+        {state.lastError&&<p className="ma-error" role="alert"><strong>Error de publicación. </strong>{labels[state.lastError]||'La publicación necesita revisión.'}</p>}
+        {!state.lastError&&state.locked&&<p className="ma-notice" role="status">{labels.PUBLICATION_LOCKED}</p>}
+        {dirty&&<p className="ma-notice">Guardá o descartá el borrador de personalización antes de publicar.</p>}
+        <div className="ma-actions">
+          <button className={state.config.published?button:primary} disabled={busy||dirty} onClick={()=>setPublished(!state.config.published)}>{state.config.published?'Pausar carta':publication.publish}</button>
+          {(state.config.published||state.lastError||state.locked)&&<button className={button} disabled={busy||dirty} onClick={()=>act('post','/retry',{},'Sincronización confirmada.')}>{publication.sync}</button>}
+        </div>
+      </div>
+      <div className="ma-card">
+        <h2>Enlace y QR permanente</h2>
+        {url?<div className="ma-share-details">
+          <div>
+            <label>Enlace público<input type="url" readOnly value={url} onFocus={e=>e.target.select()}/></label>
+            <div className="ma-actions"><button className={button} onClick={copyLink}><Copy size={16} aria-hidden="true"/>Copiar enlace</button><a className={button} href={url} target="_blank" rel="noreferrer"><ExternalLink size={16} aria-hidden="true"/>Abrir carta pública</a></div>
+            <p className="ma-secondary">El enlace y el QR se mantienen al actualizar la carta.</p>
+          </div>
+          <div>
+            {qr?<img className="ma-qr" src={qr.png} alt="QR de la carta pública" width={152} height={152}/>:<p role={qrError?'alert':'status'}>{qrError||'Generando QR…'}</p>}
+            <div className="ma-actions">{qr&&<><a className={button} href={qr.png} download="re-bueno-carta.png">Descargar PNG</a><a className={button} href={qr.svg} download="re-bueno-carta.svg">Descargar SVG</a></>}<button className={button} onClick={()=>{setQrVersion(v=>v+1);setNotice('Regenerando el QR con el mismo enlace.');}}>Regenerar QR</button></div>
+          </div>
+        </div>:<p className="ma-secondary">La URL pública de este proyecto todavía no está configurada.</p>}
+      </div>
+    </section>
+
+    {edit&&<div className="ma-dialog-backdrop"><section className="ma-dialog ma-card" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="ma-edit-title" onKeyDown={e=>{if(e.key==='Escape')closeEdit();}}>
+      <h2 id="ma-edit-title">Editar producto</h2>
+      {error&&<p role="alert" className="ma-error">{error}</p>}
+      {notice&&<p role="status" className="ma-notice">{notice}</p>}
+      <form onSubmit={saveProduct}><fieldset disabled={busy} className="ma-fields">
+        <div className="ma-form-grid">
+          <label>Nombre<input required maxLength={500} disabled={edit.id.startsWith('miga:')} value={edit.name} onChange={e=>changeEdit('name',e.target.value)}/>{edit.id.startsWith('miga:')&&<small>El nombre compuesto se edita en el constructor de miga.</small>}</label>
+          <label>Precio de venta<input type="number" min="0" max="10000000000" step="0.01" required value={edit.price} onChange={e=>changeEdit('price',e.target.value)}/><small>Actualizar el precio también lo cambia en el catálogo comercial y el punto de venta.</small></label>
+          <label>Categoría pública<input maxLength={500} list="ma-public-categories" placeholder={edit.sourceCategory} value={edit.category} onChange={e=>changeEdit('category',e.target.value)}/><datalist id="ma-public-categories">{categories.map(category=><option key={category} value={category}/>)}</datalist></label>
+          <label>Disponibilidad<select value={edit.availability} onChange={e=>changeEdit('availability',e.target.value)}><option value="available">Disponible</option><option value="soldout">Agotado</option></select><small>Se administra manualmente.</small></label>
+          <label className="ma-span">Descripción<textarea rows={2} maxLength={2000} value={edit.description} onChange={e=>changeEdit('description',e.target.value)}/></label>
+          <label>Orden<input type="number" min="-100000" max="100000" value={edit.display_order} onChange={e=>changeEdit('display_order',Number(e.target.value))}/></label>
+          <div className="ma-checks"><label><input type="checkbox" checked={edit.visible} onChange={e=>changeEdit('visible',e.target.checked)}/> Visible en la carta</label><label><input type="checkbox" checked={edit.featured} onChange={e=>changeEdit('featured',e.target.checked)}/> Destacado</label><small>Ocultar conserva el producto en el catálogo comercial.</small></div>
+        </div>
+        <ImagePicker label="Foto del producto" reference={edit.image} base={state.mediaBase} disabled={busy} onPick={file=>upload(file,'products',image=>changeEdit('image',image))} onRemove={()=>changeEdit('image',null)}/>
+        <div className="ma-form-footer"><button type="submit" className={primary}>Guardar producto</button><button type="button" className={button} onClick={closeEdit}>Cancelar</button></div>
+      </fieldset></form>
+    </section></div>}
+
+    {preview&&createPortal(<div className="ma-preview" ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Vista previa de carta" onKeyDown={e=>{if(e.key==='Escape')setPreview(false);}}>
+      <div className="ma-preview-bar"><span>{dirty?'Vista previa · Borrador sin guardar':'Vista previa · Cambios guardados'}</span><button className={button} onClick={()=>setPreview(false)}>Cerrar vista previa</button></div>
+      <MenuView catalog={previewCatalog} mediaBase={state.mediaBase}/>
+    </div>,document.body)}
   </div>;
 }
