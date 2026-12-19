@@ -32,6 +32,21 @@ test('cacheNonce se comparte por ventana de 15 s, no por visitante; sólo afecta
 test('errores HTTP/JSON/tamaño devuelven fallo y permiten reintento explícito',async()=>{
   const t=transport();for(const response of [new Response('{}',{status:503}),new Response('not json'),new Response('x'.repeat(2050))])await assert.rejects(loadCatalog({...t.options,fetchImpl:async()=>response}));assert.equal((await loadCatalog(t.options)).catalog.revision,2);
 });
+test('sólo un manifiesto ausente muestra la carta sin publicar',async()=>{
+  const {options,manifest}=transport();
+  const missing={statusCode:'404',error:'not_found',message:'Object not found',code:'NoSuchKey'};
+  const reply=(body,status)=>new Response(JSON.stringify(body),{status});
+  for(const [body,status] of [[missing,400],[missing,404],[{statusCode:'404',message:'Object not found'},400]]){
+    let calls=0;
+    assert.deepEqual(await loadCatalog({...options,fetchImpl:async()=>{calls++;return reply(body,status);}}),{unpublished:true});
+    assert.equal(calls,1);
+  }
+  for(const [body,status] of [[{code:'NoSuchBucket',message:'Bucket not found'},400],[{},404],[missing,403],[missing,503]]){
+    await assert.rejects(loadCatalog({...options,fetchImpl:async()=>reply(body,status)}));
+  }
+  await assert.rejects(loadCatalog({...options,fetchImpl:async()=>{throw new TypeError('Failed to fetch');}}));
+  await assert.rejects(loadCatalog({...options,fetchImpl:async url=>new URL(url).pathname.endsWith('manifest.json')?reply(manifest,200):reply(missing,400)}));
+});
 test('URL de medio sólo hash WebP y base del proyecto',()=>{assert.equal(mediaUrl('/media/products/'+'a'.repeat(64)+'.webp','https://static.test/re-bueno'),'https://static.test/re-bueno/products/'+'a'.repeat(64)+'.webp');assert.equal(mediaUrl(null,''),null);assert.throws(()=>mediaUrl('/media/../secrets',''));});
 test('QR local SVG y PNG sólo para URL HTTPS permanente',async()=>{
   assert.match(await qrFile('https://menu.example.test/carta/re-bueno','svg'),/^<svg/);assert.match(await qrFile('https://menu.example.test/carta/re-bueno','png'),/^data:image\/png;base64,/);

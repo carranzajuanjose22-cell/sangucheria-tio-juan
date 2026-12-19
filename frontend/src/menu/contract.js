@@ -23,13 +23,29 @@ export async function loadCatalog({project,projects,base,fetchImpl=fetch,cryptoI
   if(origin.protocol!=='https:'&&!(origin.protocol==='http:'&&['localhost','127.0.0.1'].includes(origin.hostname)))throw Error('Origen de carta inválido');
   if(origin.username||origin.password||origin.search||origin.hash)invalid();
   const root=`${origin.href.replace(/\/$/,'')}/${project}`;
-  async function read(url,limit){const response=await fetchImpl(url,{credentials:'omit',redirect:'error',cache:'no-cache',signal:AbortSignal.timeout(10000)});if(!response.ok)throw Error('No se pudo cargar la carta');const raw=await response.text();if(new TextEncoder().encode(raw).length>limit)invalid();return JSON.parse(raw);}
+  async function read(url,limit,{allowMissingObject=false}={}){
+    const response=await fetchImpl(url,{credentials:'omit',redirect:'error',cache:'no-cache',signal:AbortSignal.timeout(10000)});
+    if(!response.ok){
+      if(allowMissingObject&&[400,404].includes(response.status)){
+        const problem=await response.json().catch(()=>null);
+        // Supabase's public endpoint can wrap a missing object in HTTP 400.
+        const legacyMissing=!problem?.code&&String(problem?.statusCode)==='404'&&problem?.message==='Object not found';
+        if(problem?.code==='NoSuchKey'||legacyMissing)return {missing:true};
+      }
+      throw Error('No se pudo cargar la carta');
+    }
+    const raw=await response.text();
+    if(new TextEncoder().encode(raw).length>limit)invalid();
+    return {data:JSON.parse(raw)};
+  }
   // Supabase CDN puede conservar el manifiesto aun con revalidación HTTP.
   // Ventana compartida de 15 s: conserva caché entre visitantes, sin nonce individual.
-  const manifest=await read(root+'/catalog/manifest.json?cacheNonce='+Math.floor(Date.now()/15000),2048);
+  const result=await read(root+'/catalog/manifest.json?cacheNonce='+Math.floor(Date.now()/15000),2048,{allowMissingObject:true});
+  if(result.missing)return {unpublished:true};
+  const manifest=result.data;
   object(manifest,['schemaVersion','kind','revision','contentHash','catalog']);
   if(manifest.schemaVersion!==1||manifest.kind!=='menu-manifest'||!Number.isSafeInteger(manifest.revision)||manifest.revision<1||!/^[a-f0-9]{64}$/.test(manifest.contentHash)||manifest.catalog!==`revisions/${manifest.revision}-${manifest.contentHash}.json`)invalid();
-  const catalog=validateCatalog(await read(root+'/catalog/'+manifest.catalog,1024*1024));
+  const catalog=validateCatalog((await read(root+'/catalog/'+manifest.catalog,1024*1024)).data);
   if(catalog.revision!==manifest.revision)invalid();
   const {revision,updatedAt,...content}=catalog;
   const hash=[...new Uint8Array(await cryptoImpl.subtle.digest('SHA-256',new TextEncoder().encode(canonical(content))))].map(n=>n.toString(16).padStart(2,'0')).join('');
